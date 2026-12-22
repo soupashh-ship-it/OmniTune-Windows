@@ -1,5 +1,6 @@
 #include "social/BlendService.h"
 
+#include "core/Http.h"
 #include "core/Log.h"
 #include "core/Secret.h"
 #include "core/Util.h"
@@ -9,12 +10,16 @@
 
 #include <nlohmann/json.hpp>
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -173,6 +178,97 @@ ot::catalog::Track toCatalogTrack(const BlendTasteTrack& t) {
     return out;
 }
 
+bool isPrivateOrReservedV6(const IN6_ADDR& address) {
+    if (IN6_IS_ADDR_V4MAPPED(&address)) {
+        uint32_t mapped = 0;
+        std::memcpy(&mapped, &address.u.Byte[12], sizeof(mapped));
+        return ot::core::PublicHostGuard::isPrivateOrReservedIp(ntohl(mapped));
+    }
+    if (IN6_IS_ADDR_UNSPECIFIED(&address) || IN6_IS_ADDR_LOOPBACK(&address) ||
+        IN6_IS_ADDR_LINKLOCAL(&address) || IN6_IS_ADDR_SITELOCAL(&address) || IN6_IS_ADDR_MULTICAST(&address) ||
+        (address.u.Byte[0] & 0xFE) == 0xFC)
+        return true;
+    return address.u.Byte[0] == 0x20 && address.u.Byte[1] == 0x01 &&
+           address.u.Byte[2] == 0x0D && address.u.Byte[3] == 0xB8;
+}
+
+std::string resolvePinnedPublicBroker(std::string_view broker) {
+    if (broker.empty()) return {};
+    std::string host;
+    int port = 1883;
+    if (broker.front() == '[') {
+        const auto close = broker.find(']');
+        if (close == std::string_view::npos) return {};
+        host = std::string(broker.substr(1, close - 1));
+        if (close + 1 < broker.size()) {
+            if (broker[close + 1] != ':') return {};
+            const auto portView = broker.substr(close + 2);
+            const auto [end, ec] = std::from_chars(portView.data(), portView.data() + portView.size(), port);
+            if (ec != std::errc{} || end != portView.data() + portView.size() || port <= 0 || port > 65535) return {};
+        }
+    } else {
+        const auto colon = broker.rfind(':');
+        if (colon != std::string_view::npos && broker.find(':') == colon) {
+            host = std::string(broker.substr(0, colon));
+            const auto portView = broker.substr(colon + 1);
+            const auto [end, ec] = std::from_chars(portView.data(), portView.data() + portView.size(), port);
+            if (ec != std::errc{} || end != portView.data() + portView.size() || port <= 0 || port > 65535) return {};
+        } else {
+            host = std::string(broker);
+        }
+    }
+    if (host.empty()) return {};
+    const std::string authority = (host.find(':') != std::string::npos ? ("[" + host + "]") : host) + ":" +
+                                  std::to_string(port);
+    if (!ot::core::PublicHostGuard::validateUrl("http://" + authority + "/").allowed) return {};
+
+    WSADATA wsa{};
+    const bool wsaOk = ::WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    if (!wsaOk) return {};
+    ADDRINFOW hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    ADDRINFOW* result = nullptr;
+    const std::wstring wHost = ot::core::toWide(host);
+    const std::wstring wPort = std::to_wstring(port);
+    if (::GetAddrInfoW(wHost.c_str(), wPort.c_str(), &hints, &result) != 0 || !result) {
+        ::WSACleanup();
+        return {};
+    }
+    std::string pinnedIp;
+    bool safe = true;
+    for (auto* entry = result; entry; entry = entry->ai_next) {
+        char buf[INET6_ADDRSTRLEN]{};
+        if (entry->ai_family == AF_INET && entry->ai_addrlen >= sizeof(sockaddr_in)) {
+            const auto* sa = reinterpret_cast<const sockaddr_in*>(entry->ai_addr);
+            if (ot::core::PublicHostGuard::isPrivateOrReservedIp(ntohl(sa->sin_addr.S_un.S_addr))) {
+                safe = false;
+                break;
+            }
+            if (pinnedIp.empty() && ::InetNtopA(AF_INET, const_cast<IN_ADDR*>(&sa->sin_addr), buf, sizeof(buf))) {
+                pinnedIp = buf;
+            }
+        } else if (entry->ai_family == AF_INET6 && entry->ai_addrlen >= sizeof(sockaddr_in6)) {
+            const auto* sa = reinterpret_cast<const sockaddr_in6*>(entry->ai_addr);
+            if (isPrivateOrReservedV6(sa->sin6_addr)) {
+                safe = false;
+                break;
+            }
+            if (pinnedIp.empty() && ::InetNtopA(AF_INET6, const_cast<IN6_ADDR*>(&sa->sin6_addr), buf, sizeof(buf))) {
+                pinnedIp = std::string("[") + buf + "]";
+            }
+        } else {
+            safe = false;
+            break;
+        }
+    }
+    ::FreeAddrInfoW(result);
+    ::WSACleanup();
+    if (!safe || pinnedIp.empty()) return {};
+    return pinnedIp + ":" + std::to_string(port);
+}
+
 std::string replaceFirst(std::string s, std::string_view from, std::string_view to) {
     if (const std::size_t pos = s.find(from); pos != std::string::npos) {
         s.replace(pos, from.size(), to);
@@ -211,7 +307,7 @@ struct BlendService::Impl {
     }
 
     void syncWithBroker(BlendRecord& recCopy, const std::vector<uint8_t>& blendKey, const std::string& broker,
-                        int syncWaitMs) {
+                        int syncWaitMs, bool enforcePublicHost) {
         if (blendKey.size() != 32) return;
         const std::string baseTopic = "omnitune/blend/v1/" + recCopy.id;
         MqttClient client;
@@ -230,8 +326,16 @@ struct BlendService::Impl {
             }
         });
 
+        std::string connectTarget = broker;
+        if (enforcePublicHost) {
+            connectTarget = resolvePinnedPublicBroker(broker);
+            if (connectTarget.empty()) {
+                ot::core::Log::warn(kTag, "Blend broker rejected by PublicHostGuard (" + broker + ")");
+                return;
+            }
+        }
         MqttClient::ConnectOptions opt;
-        opt.broker = broker;
+        opt.broker = connectTarget;
         opt.clientId =
             "ot_bl_" + recCopy.myMemberId.substr(0, (std::min<std::size_t>)(8, recCopy.myMemberId.size()));
         opt.timeoutMs = 4000;
@@ -594,7 +698,7 @@ BlendRecord BlendService::createBlend(BlendProfile myProfile, int syncWaitMs) {
         _impl->blends.insert(_impl->blends.begin(), rec);
         _impl->saveLocked();
     }
-    _impl->syncWithBroker(rec, blendKey, broker, syncWaitMs);
+    _impl->syncWithBroker(rec, blendKey, broker, syncWaitMs, false);
     if (onChanged) onChanged();
     return rec;
 }
@@ -610,9 +714,15 @@ std::optional<BlendRecord> BlendService::joinOrSyncInvite(std::string_view invit
     const std::string topicId = hexLower(idHash.data(), idHash.size()).substr(0, 24);
 
     BlendRecord recCopy;
+    bool enforcePublicHost = true;
     {
         std::scoped_lock lock(_impl->mu);
-        if (broker.empty()) broker = _impl->defaultBroker;
+        if (broker.empty()) {
+            broker = _impl->defaultBroker;
+            enforcePublicHost = false;
+        } else if (broker == _impl->defaultBroker) {
+            enforcePublicHost = false;
+        }
         auto it = std::find_if(_impl->blends.begin(), _impl->blends.end(),
                                [&](const BlendRecord& b) { return b.id == topicId; });
         if (it == _impl->blends.end()) {
@@ -631,7 +741,7 @@ std::optional<BlendRecord> BlendService::joinOrSyncInvite(std::string_view invit
         }
         _impl->saveLocked();
     }
-    _impl->syncWithBroker(recCopy, keyBytes, broker, syncWaitMs);
+    _impl->syncWithBroker(recCopy, keyBytes, broker, syncWaitMs, enforcePublicHost);
     if (onChanged) onChanged();
     return recCopy;
 }
@@ -640,6 +750,7 @@ bool BlendService::refreshBlend(std::string_view blendId, BlendProfile updatedPr
     BlendRecord recCopy;
     std::vector<uint8_t> idBytes, keyBytes;
     std::string broker;
+    std::string configuredDefault;
     {
         std::scoped_lock lock(_impl->mu);
         auto it = std::find_if(_impl->blends.begin(), _impl->blends.end(),
@@ -649,12 +760,13 @@ bool BlendService::refreshBlend(std::string_view blendId, BlendProfile updatedPr
         it->mine = std::move(updatedProfile);
         recCopy = *it;
         _impl->saveLocked();
-        if (broker.empty()) broker = _impl->defaultBroker;
+        configuredDefault = _impl->defaultBroker;
     }
     const std::string clean = replaceFirst(recCopy.link, "://blend/", "://jam/");
     if (ListenTogetherService::tryParseInvite(clean, idBytes, keyBytes, broker)) {
-        if (broker.empty()) broker = _impl->defaultBroker;
-        _impl->syncWithBroker(recCopy, keyBytes, broker, syncWaitMs);
+        const bool enforcePublicHost = !broker.empty() && broker != configuredDefault;
+        if (broker.empty()) broker = configuredDefault;
+        _impl->syncWithBroker(recCopy, keyBytes, broker, syncWaitMs, enforcePublicHost);
     }
     if (onChanged) onChanged();
     return true;

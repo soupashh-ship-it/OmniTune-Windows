@@ -322,37 +322,59 @@ std::string fnv1aHex(std::wstring_view text) {
     return buf;
 }
 
+std::wstring asciiLowerWide(std::wstring_view src) {
+    std::wstring out;
+    out.reserve(src.size());
+    for (wchar_t ch : src) {
+        out.push_back((ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch);
+    }
+    return out;
+}
+
+bool hasUnsafePathPrefix(std::wstring_view src) {
+    return src.rfind(L"\\\\", 0) == 0 || src.rfind(L"//", 0) == 0 ||
+           src.rfind(L"\\??\\", 0) == 0 || src.rfind(L"\\\\?\\", 0) == 0 ||
+           src.rfind(L"\\\\.\\", 0) == 0;
+}
+
 bool isHttpUrl(std::wstring_view src) {
-    return src.rfind(L"https://", 0) == 0 || src.rfind(L"http://", 0) == 0;
+    const std::wstring lower = asciiLowerWide(src);
+    return lower.rfind(L"https://", 0) == 0 || lower.rfind(L"http://", 0) == 0;
 }
 
 bool isUnsafeUncOrRemoteFile(std::wstring_view src) {
-    if (src.rfind(L"\\\\", 0) == 0 || src.rfind(L"//", 0) == 0) return true;
-    if (src.rfind(L"file://", 0) == 0) {
-        if (src.rfind(L"file:///", 0) != 0) return true; // file://host/share
-        if (src.rfind(L"file:////", 0) == 0) return true; // file:////server/share
-        if (src.rfind(L"file:///\\\\", 0) == 0) return true;
+    if (hasUnsafePathPrefix(src)) return true;
+    const std::wstring lower = asciiLowerWide(src);
+    if (lower.find(L"%00") != std::wstring::npos || src.find(L'\0') != std::wstring_view::npos) return true;
+    if (lower.rfind(L"file://", 0) == 0) {
+        if (lower.rfind(L"file:///", 0) != 0) return true; // file://host/share
+        if (lower.rfind(L"file:////", 0) == 0) return true; // file:////server/share
+        if (lower.rfind(L"file:///\\\\", 0) == 0) return true;
+        if (lower.rfind(L"file:///\\??\\", 0) == 0) return true;
     }
     return false;
 }
 
 std::wstring parseFileUriOrPath(std::wstring_view src) {
     if (isUnsafeUncOrRemoteFile(src)) return {};
-    if (src.rfind(L"file:///", 0) != 0) return std::wstring(src);
+    const std::wstring lower = asciiLowerWide(src);
+    if (lower.rfind(L"file:///", 0) != 0) return std::wstring(src);
     std::string raw = core::toUtf8(src.substr(8));
     std::string decoded;
     decoded.reserve(raw.size());
     for (size_t i = 0; i < raw.size(); ++i) {
         if (raw[i] == '%' && i + 2 < raw.size() && std::isxdigit(static_cast<unsigned char>(raw[i + 1])) &&
             std::isxdigit(static_cast<unsigned char>(raw[i + 2]))) {
-            decoded.push_back(static_cast<char>(std::stoi(raw.substr(i + 1, 2), nullptr, 16)));
+            const int byteVal = std::stoi(raw.substr(i + 1, 2), nullptr, 16);
+            if (byteVal == 0) return {};
+            decoded.push_back(static_cast<char>(byteVal));
             i += 2;
         } else {
             decoded.push_back(raw[i] == '/' ? '\\' : raw[i]);
         }
     }
     std::wstring path = core::toWide(decoded);
-    if (path.rfind(L"\\\\", 0) == 0 || path.rfind(L"//", 0) == 0) return {};
+    if (path.find(L'\0') != std::wstring::npos || hasUnsafePathPrefix(path)) return {};
     return path;
 }
 

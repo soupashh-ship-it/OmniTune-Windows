@@ -45,16 +45,24 @@ LanHttpResponse lanHttpRequest(std::string_view method, std::string_view url, st
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
     wchar_t path[2048]{};
+    wchar_t extra[2048]{};
     uc.lpszHostName = host;
     uc.dwHostNameLength = 255;
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = 2047;
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = 2047;
     if (!::WinHttpCrackUrl(wUrl.c_str(), static_cast<DWORD>(wUrl.size()), 0, &uc)) {
         out.error = "Invalid LAN URL";
         return out;
     }
     if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
         out.error = "Unsupported URL scheme";
+        return out;
+    }
+    if (contentType.find_first_of("\r\n\"\0", 0, 4) != std::string_view::npos ||
+        soapAction.find_first_of("\r\n\"\0", 0, 4) != std::string_view::npos) {
+        out.error = "Invalid header characters";
         return out;
     }
 
@@ -73,9 +81,10 @@ LanHttpResponse lanHttpRequest(std::string_view method, std::string_view url, st
     }
 
     const std::wstring wMethod = ot::core::toWide(method);
-    const wchar_t* targetPath = path[0] ? path : L"/";
+    std::wstring targetPath = path[0] ? std::wstring(path) : std::wstring(L"/");
+    if (extra[0]) targetPath.append(extra);
     const DWORD flags = uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hReq = ::WinHttpOpenRequest(hConn, wMethod.c_str(), targetPath, nullptr, WINHTTP_NO_REFERER,
+    HINTERNET hReq = ::WinHttpOpenRequest(hConn, wMethod.c_str(), targetPath.c_str(), nullptr, WINHTTP_NO_REFERER,
                                           WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!hReq) {
         out.error = "WinHttpOpenRequest failed";

@@ -272,11 +272,13 @@ private:
         }
 
         std::vector<uint8_t> inRaw;
+        constexpr std::size_t kMaxHandshakeBytes = 64 * 1024;
         while (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_INCOMPLETE_MESSAGE) {
             uint8_t chunk[8192];
             const SOCKET sock = _sock.load(std::memory_order_acquire);
             const int n = sock == INVALID_SOCKET ? 0 : ::recv(sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
             if (n <= 0) return false;
+            if (inRaw.size() + static_cast<std::size_t>(n) > kMaxHandshakeBytes) return false;
             inRaw.insert(inRaw.end(), chunk, chunk + n);
 
             while (!inRaw.empty()) {
@@ -344,9 +346,11 @@ private:
             }
 
             uint8_t chunk[8192];
+            constexpr std::size_t kMaxEncBufBytes = 2 * 1024 * 1024;
             const SOCKET sock = _sock.load(std::memory_order_acquire);
             const int n = sock == INVALID_SOCKET ? 0 : ::recv(sock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
             if (n <= 0) return false;
+            if (_encBuf.size() + static_cast<std::size_t>(n) > kMaxEncBufBytes) return false;
             _encBuf.insert(_encBuf.end(), chunk, chunk + n);
         }
     }
@@ -391,6 +395,7 @@ bool isValidCastStatusMessage(std::string_view payload) {
 
 struct CastingService::Impl {
     fs::path cacheDir;
+    std::mutex lifecycleMu;
     mutable std::mutex mu;
     std::optional<CastDevice> device;
     CastStatus status;
@@ -404,7 +409,7 @@ struct CastingService::Impl {
     std::string mediaTransportId;
     int64_t mediaSessionId = 0;
 
-    std::unique_ptr<CastTlsSocket> tls;
+    std::shared_ptr<CastTlsSocket> tls;
     std::thread readerThread;
     std::thread heartbeatThread;
     std::thread pollThread;
@@ -481,7 +486,9 @@ CastStatus CastingService::status() const {
 
 bool CastingService::connect(const CastDevice& device, const CastTrack* initialTrack, int64_t startMs, bool autoplay,
                              std::string* errorOut) {
+    bool notifyConnected = false;
     disconnect(false);
+    std::unique_lock lifecycleLock(_impl->lifecycleMu);
     {
         std::scoped_lock lock(_impl->mu);
         _impl->device = device;
@@ -493,21 +500,22 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
         _impl->cancel.store(false);
     }
 
-    if (!_server.start(device.ip)) {
+    auto cleanupFail = [&](std::string msg) {
+        lifecycleLock.unlock();
         disconnect(false);
-        if (errorOut) *errorOut = "Failed to start local Cast media server";
-        if (onToast) onToast("Failed to start local Cast media server", true);
+        if (errorOut) *errorOut = msg;
+        if (onToast) onToast(msg, true);
         return false;
+    };
+
+    if (!_server.start(device.ip)) {
+        return cleanupFail("Failed to start local Cast media server");
     }
 
     if (device.kind == "cast") {
-        auto tls = std::make_unique<CastTlsSocket>();
+        auto tls = std::make_shared<CastTlsSocket>();
         if (!tls->connect(device.ip, device.port > 0 ? device.port : 8009, 4000)) {
-            disconnect(false);
-            const std::string msg = "Could not reach Chromecast '" + device.name + "'";
-            if (errorOut) *errorOut = msg;
-            if (onToast) onToast(msg, true);
-            return false;
+            return cleanupFail("Could not reach Chromecast '" + device.name + "'");
         }
         // Cast v2 uses rotating self-signed leaves. Until DeviceAuth is supported,
         // require explicit per-device fingerprint approval on first use and on
@@ -528,22 +536,26 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
             std::error_code ec;
             fs::create_directories(pinDir, ec);
             if (!ec) {
-                std::ofstream output(pinPath, std::ios::trunc);
+                const fs::path tmpPath = pinPath.wstring() + L".tmp";
+                std::ofstream output(tmpPath, std::ios::binary | std::ios::trunc);
                 output << fingerprint << '\n';
+                output.flush();
+                const bool wrote = output.good();
                 output.close();
-                trusted = output.good();
+                if (wrote && ::MoveFileExW(tmpPath.c_str(), pinPath.c_str(),
+                                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    trusted = true;
+                } else {
+                    fs::remove(tmpPath, ec);
+                }
             }
         }
         if (!trusted) {
-            disconnect(false);
-            const std::string msg = "Cast certificate is untrusted or changed. Re-pair to approve its fingerprint.";
-            if (errorOut) *errorOut = msg;
-            if (onToast) onToast(msg, true);
-            return false;
+            return cleanupFail("Cast certificate is untrusted or changed. Re-pair to approve its fingerprint.");
         }
         {
             std::scoped_lock lock(_impl->sendMu);
-            _impl->tls = std::move(tls);
+            _impl->tls = tls;
         }
         _impl->sendCast("sender-0", "receiver-0", kNsConnection, "{\"type\":\"CONNECT\"}");
         _impl->sendCast("sender-0", "receiver-0", kNsReceiver,
@@ -557,21 +569,16 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
             }
         });
 
-        _impl->readerThread = std::thread([this] {
+        _impl->readerThread = std::thread([this, tls] {
           try {
             uint8_t hdr[4]{};
             while (!_impl->cancel.load()) {
-                CastTlsSocket* rawTls = nullptr;
-                {
-                    std::scoped_lock lock(_impl->sendMu);
-                    rawTls = _impl->tls.get();
-                }
-                if (!rawTls || !rawTls->readExactPlain(hdr, 4)) break;
+                if (!tls->readExactPlain(hdr, 4)) break;
                 const uint32_t len = (static_cast<uint32_t>(hdr[0]) << 24) | (static_cast<uint32_t>(hdr[1]) << 16) |
                                      (static_cast<uint32_t>(hdr[2]) << 8) | static_cast<uint32_t>(hdr[3]);
                 if (len == 0 || len > 1048576U) break;
                 std::vector<uint8_t> body(len);
-                if (!rawTls->readExactPlain(body.data(), len)) break;
+                if (!tls->readExactPlain(body.data(), len)) break;
                 const auto msg = decodeCastMessage(body.data(), body.size());
                 if (!msg) continue;
 
@@ -685,7 +692,9 @@ bool CastingService::connect(const CastDevice& device, const CastTrack* initialT
         });
     }
 
-    if (onChanged) onChanged();
+    notifyConnected = true;
+    lifecycleLock.unlock();
+    if (notifyConnected && onChanged) onChanged();
     if (initialTrack) return playTrack(*initialTrack, startMs, autoplay);
     return true;
 }
@@ -945,37 +954,42 @@ bool CastingService::setVolume(int percent) {
 }
 
 void CastingService::disconnect(bool stopDevicePlayback) {
-    _impl->cancel.store(true);
-    const auto dev = activeDevice();
-    if (dev && stopDevicePlayback) {
-        if (dev->kind == "cast") {
-            _impl->sendCast("sender-0", "receiver-0", kNsReceiver,
-                            json({{"type", "STOP"}, {"requestId", _impl->requestId.fetch_add(1)}}).dump());
-        } else {
-            (void)_impl->sendSoap(dev->avTransportUrl, kAvTransportService, "Stop", {{"InstanceID", "0"}});
+    {
+        std::scoped_lock lifecycleLock(_impl->lifecycleMu);
+        _impl->cancel.store(true);
+        const auto dev = activeDevice();
+        if (dev && stopDevicePlayback) {
+            if (dev->kind == "cast") {
+                _impl->sendCast("sender-0", "receiver-0", kNsReceiver,
+                                json({{"type", "STOP"}, {"requestId", _impl->requestId.fetch_add(1)}}).dump());
+            } else {
+                (void)_impl->sendSoap(dev->avTransportUrl, kAvTransportService, "Stop", {{"InstanceID", "0"}});
+            }
         }
+        std::shared_ptr<CastTlsSocket> tlsToClose;
+        {
+            std::scoped_lock lock(_impl->sendMu);
+            tlsToClose = _impl->tls;
+            if (tlsToClose) tlsToClose->shutdownIo();
+        }
+        if (_impl->heartbeatThread.joinable()) _impl->heartbeatThread.join();
+        if (_impl->readerThread.joinable()) _impl->readerThread.join();
+        if (_impl->pollThread.joinable()) _impl->pollThread.join();
+        {
+            std::scoped_lock lock(_impl->sendMu);
+            tlsToClose = std::move(_impl->tls);
+        }
+        if (tlsToClose) tlsToClose->close();
+        {
+            std::scoped_lock lock(_impl->mu);
+            _impl->mediaTransportId.clear();
+            _impl->mediaSessionId = 0;
+            _impl->device.reset();
+            _impl->status.connected = false;
+            _impl->status.state = CastPlayState::Idle;
+        }
+        _server.stop();
     }
-    {
-        std::scoped_lock lock(_impl->sendMu);
-        if (_impl->tls) _impl->tls->shutdownIo();
-    }
-    if (_impl->heartbeatThread.joinable()) _impl->heartbeatThread.join();
-    if (_impl->readerThread.joinable()) _impl->readerThread.join();
-    if (_impl->pollThread.joinable()) _impl->pollThread.join();
-    {
-        std::scoped_lock lock(_impl->sendMu);
-        if (_impl->tls) _impl->tls->close();
-        _impl->tls.reset();
-    }
-    {
-        std::scoped_lock lock(_impl->mu);
-        _impl->mediaTransportId.clear();
-        _impl->mediaSessionId = 0;
-        _impl->device.reset();
-        _impl->status.connected = false;
-        _impl->status.state = CastPlayState::Idle;
-    }
-    _server.stop();
     if (onChanged) onChanged();
 }
 

@@ -44,6 +44,13 @@ void write(LogLevel level, std::string_view category, std::string_view message) 
                                 st.wSecond, st.wMilliseconds, tag, static_cast<int>(category.size()), category.data(),
                                 static_cast<int>(message.size()), message.data());
     if (n <= 0) return;
+    DWORD toWrite = static_cast<DWORD>(n);
+    if (n >= static_cast<int>(sizeof line)) {
+        line[sizeof line - 3] = '\r';
+        line[sizeof line - 2] = '\n';
+        line[sizeof line - 1] = '\0';
+        toWrite = static_cast<DWORD>(sizeof line - 1);
+    }
 
     std::lock_guard<std::mutex> guard(g_lock);
     const fs::path path = AppPaths::get().logs / logFileName();
@@ -54,7 +61,7 @@ void write(LogLevel level, std::string_view category, std::string_view message) 
                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
-    ::WriteFile(h, line, static_cast<DWORD>(n > static_cast<int>(sizeof line) ? sizeof line : n), &written, nullptr);
+    ::WriteFile(h, line, toWrite, &written, nullptr);
     ::CloseHandle(h);
 }
 
@@ -76,6 +83,7 @@ void Log::error(std::string_view category, std::string_view message, std::string
 
 void Log::crashFlush() {
     std::unique_lock<std::mutex> guard(g_lock, std::try_to_lock);
+    if (!guard.owns_lock()) return;
     const fs::path path = AppPaths::get().logs / logFileName();
     HANDLE h = ::CreateFileW(path.wstring().c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

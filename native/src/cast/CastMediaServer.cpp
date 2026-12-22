@@ -59,6 +59,28 @@ bool sendAll(SOCKET s, const char* data, std::size_t size) {
     return true;
 }
 
+std::string sanitizeHeaderValue(std::string_view value) {
+    std::string out;
+    out.reserve(value.size());
+    for (char ch : value) {
+        if (ch != '\r' && ch != '\n' && ch != '\0') out.push_back(ch);
+    }
+    return out;
+}
+
+const char* httpReasonPhrase(int status) {
+    switch (status) {
+        case 200: return "OK";
+        case 206: return "Partial Content";
+        case 400: return "Bad Request";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 416: return "Range Not Satisfiable";
+        case 502: return "Bad Gateway";
+        default: return "OK";
+    }
+}
+
 std::string selectHostIp(std::string_view targetDeviceIp) {
     if (targetDeviceIp == "127.0.0.1") return "127.0.0.1";
     const auto adapters = ot::core::listLanAdapters();
@@ -357,7 +379,16 @@ void CastMediaServer::acceptLoop() {
         if (::WSAPoll(&pfd, 1, 100) <= 0) continue;
         SOCKET cs = ::accept(ls, nullptr, nullptr);
         if (cs == INVALID_SOCKET) continue;
-        if (state->activeClients.load() >= 16) {
+        bool reservedSlot = false;
+        int currentClients = state->activeClients.load(std::memory_order_acquire);
+        while (currentClients < 16) {
+            if (state->activeClients.compare_exchange_weak(currentClients, currentClients + 1,
+                                                           std::memory_order_acq_rel, std::memory_order_acquire)) {
+                reservedSlot = true;
+                break;
+            }
+        }
+        if (!reservedSlot) {
             ::closesocket(cs);
             continue;
         }
@@ -365,16 +396,16 @@ void CastMediaServer::acceptLoop() {
         {
             std::scoped_lock lock(state->mutex);
             if (!state->running.load()) {
+                state->activeClients.fetch_sub(1, std::memory_order_acq_rel);
                 ::closesocket(cs);
                 break;
             }
             state->clientSockets.insert(rawCs);
         }
-        state->activeClients.fetch_add(1);
         try {
             std::thread([state, rawCs] {
                 handleClient(state, rawCs);
-                state->activeClients.fetch_sub(1);
+                state->activeClients.fetch_sub(1, std::memory_order_acq_rel);
             }).detach();
         } catch (...) {
             {
@@ -382,7 +413,7 @@ void CastMediaServer::acceptLoop() {
                 state->clientSockets.erase(rawCs);
             }
             ::closesocket(cs);
-            state->activeClients.fetch_sub(1);
+            state->activeClients.fetch_sub(1, std::memory_order_acq_rel);
         }
     }
 }
@@ -410,7 +441,9 @@ void CastMediaServer::handleClient(std::shared_ptr<SharedState> state, std::uint
 
     std::string reqBuf;
     char chunk[4096];
+    const ULONGLONG headerDeadline = ::GetTickCount64() + 8000;
     while (reqBuf.find("\r\n\r\n") == std::string::npos && reqBuf.size() < 16384) {
+        if (::GetTickCount64() >= headerDeadline) return;
         const int n = ::recv(s, chunk, sizeof(chunk), 0);
         if (n <= 0) break;
         reqBuf.append(chunk, static_cast<std::size_t>(n));
@@ -429,16 +462,59 @@ void CastMediaServer::handleClient(std::shared_ptr<SharedState> state, std::uint
         return;
     }
     const std::string_view method = reqLine.substr(0, sp1);
+    if (method != "GET" && method != "HEAD") {
+        const char* r405 = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        sendAll(s, r405, std::strlen(r405));
+        return;
+    }
     std::string_view target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
     if (const std::size_t q = target.find('?'); q != std::string_view::npos) target = target.substr(0, q);
 
-    const std::string prefix = "/" + state->token + "/";
-    if (target.rfind(prefix, 0) != 0) {
+    std::string rangeHdr;
+    std::string hostHdr;
+    std::size_t hPos = lineEnd == std::string_view::npos ? head.size() : lineEnd + 2;
+    while (hPos < head.size()) {
+        std::size_t next = head.find("\r\n", hPos);
+        if (next == std::string_view::npos) next = head.size();
+        const std::string_view hline = head.substr(hPos, next - hPos);
+        if (hline.size() > 6 && _strnicmp(hline.data(), "range:", 6) == 0) {
+            rangeHdr = sanitizeHeaderValue(hline.substr(6));
+            while (!rangeHdr.empty() && rangeHdr.front() == ' ') rangeHdr.erase(rangeHdr.begin());
+        } else if (hline.size() > 5 && _strnicmp(hline.data(), "host:", 5) == 0) {
+            hostHdr = sanitizeHeaderValue(hline.substr(5));
+            while (!hostHdr.empty() && hostHdr.front() == ' ') hostHdr.erase(hostHdr.begin());
+            while (!hostHdr.empty() && hostHdr.back() == ' ') hostHdr.pop_back();
+        }
+        hPos = next + 2;
+    }
+    std::string expectedHost;
+    {
+        std::scoped_lock lock(state->mutex);
+        expectedHost = state->hostIp;
+    }
+    std::string hostName = hostHdr;
+    if (const auto colon = hostName.find(':'); colon != std::string::npos) {
+        hostName.resize(colon);
+    }
+    if (expectedHost.empty() || hostHdr.empty() || _stricmp(hostName.c_str(), expectedHost.c_str()) != 0) {
+        const char* r400 = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        sendAll(s, r400, std::strlen(r400));
+        return;
+    }
+
+    if (target.empty() || target.front() != '/') {
         const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r404, std::strlen(r404));
         return;
     }
-    const std::string key(target.substr(prefix.size()));
+    const std::size_t secondSlash = target.find('/', 1);
+    if (secondSlash == std::string_view::npos ||
+        !ot::remote::constantTimeEquals(target.substr(1, secondSlash - 1), state->token)) {
+        const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        sendAll(s, r404, std::strlen(r404));
+        return;
+    }
+    const std::string key(target.substr(secondSlash + 1));
     PublishedItem item;
     bool found = false;
     {
@@ -452,20 +528,6 @@ void CastMediaServer::handleClient(std::shared_ptr<SharedState> state, std::uint
         const char* r404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         sendAll(s, r404, std::strlen(r404));
         return;
-    }
-
-    std::string rangeHdr;
-    std::size_t hPos = lineEnd == std::string_view::npos ? head.size() : lineEnd + 2;
-    while (hPos < head.size()) {
-        std::size_t next = head.find("\r\n", hPos);
-        if (next == std::string_view::npos) next = head.size();
-        const std::string_view hline = head.substr(hPos, next - hPos);
-        if (hline.size() > 6 && _strnicmp(hline.data(), "range:", 6) == 0) {
-            rangeHdr = std::string(hline.substr(6));
-            while (!rangeHdr.empty() && rangeHdr.front() == ' ') rangeHdr.erase(rangeHdr.begin());
-            break;
-        }
-        hPos = next + 2;
     }
 
     const bool headOnly = (method == "HEAD");
@@ -530,7 +592,7 @@ void CastMediaServer::handleClient(std::shared_ptr<SharedState> state, std::uint
 
         const int64_t len = end - start + 1;
         std::string resp = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n";
-        resp += "Content-Type: " + item.contentType + "\r\n";
+        resp += "Content-Type: " + sanitizeHeaderValue(item.contentType) + "\r\n";
         resp += "Accept-Ranges: bytes\r\n";
         resp += "transferMode.dlna.org: Streaming\r\n";
         resp += "contentFeatures.dlna.org: " + dlnaFeat + "\r\n";
@@ -567,11 +629,16 @@ void CastMediaServer::handleClient(std::shared_ptr<SharedState> state, std::uint
     ot::core::HttpClient::get().stream(
         item.remoteUrl, fwdHeaders,
         [&](const ot::core::HttpStreamInfo& info) {
-            std::string resp = "HTTP/1.1 " + std::to_string(info.status > 0 ? info.status : 200) + " OK\r\n";
-            resp += "Content-Type: " + (info.contentType.empty() ? item.contentType : info.contentType) + "\r\n";
+            const int status = info.status > 0 ? info.status : 200;
+            std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + httpReasonPhrase(status) + "\r\n";
+            const std::string ctype = sanitizeHeaderValue(info.contentType.empty() ? item.contentType : info.contentType);
+            resp += "Content-Type: " + ctype + "\r\n";
             resp += "Accept-Ranges: bytes\r\n";
             resp += "transferMode.dlna.org: Streaming\r\n";
             resp += "contentFeatures.dlna.org: " + dlnaFeat + "\r\n";
+            if (status == 206 && !info.contentRange.empty()) {
+                resp += "Content-Range: " + sanitizeHeaderValue(info.contentRange) + "\r\n";
+            }
             if (info.contentLength >= 0) resp += "Content-Length: " + std::to_string(info.contentLength) + "\r\n";
             resp += "Connection: close\r\n\r\n";
             hdrSent = sendAll(s, resp.data(), resp.size());

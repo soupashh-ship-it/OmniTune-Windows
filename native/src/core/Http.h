@@ -47,6 +47,7 @@ struct HttpStreamInfo {
     int status = 0;
     std::string finalUrl;
     std::string contentType;
+    std::string contentRange;
     int icyMetaInterval = 0;
     int64_t contentLength = -1;
     int64_t contentRangeTotal = -1;

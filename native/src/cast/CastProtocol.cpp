@@ -128,24 +128,36 @@ struct XmlNode {
     }
 
     void collect(std::string_view local, std::vector<const XmlNode*>& out) const {
-        if (name == local) out.push_back(this);
-        for (const auto& c : children) c.collect(local, out);
+        std::vector<const XmlNode*> stack{this};
+        while (!stack.empty()) {
+            const XmlNode* cur = stack.back();
+            stack.pop_back();
+            if (cur->name == local) out.push_back(cur);
+            for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) stack.push_back(&*it);
+        }
     }
 
     const XmlNode* findFirstDescendant(std::string_view local) const {
-        if (name == local) return this;
-        for (const auto& c : children) {
-            if (const auto* hit = c.findFirstDescendant(local)) return hit;
+        std::vector<const XmlNode*> stack{this};
+        while (!stack.empty()) {
+            const XmlNode* cur = stack.back();
+            stack.pop_back();
+            if (cur->name == local) return cur;
+            for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) stack.push_back(&*it);
         }
         return nullptr;
     }
 
     const XmlNode* findFirstEndsWith(std::string_view suffix) const {
-        if (name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            return this;
-        }
-        for (const auto& c : children) {
-            if (const auto* hit = c.findFirstEndsWith(suffix)) return hit;
+        std::vector<const XmlNode*> stack{this};
+        while (!stack.empty()) {
+            const XmlNode* cur = stack.back();
+            stack.pop_back();
+            if (cur->name.size() >= suffix.size() &&
+                cur->name.compare(cur->name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                return cur;
+            }
+            for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) stack.push_back(&*it);
         }
         return nullptr;
     }
@@ -160,11 +172,18 @@ std::optional<XmlNode> parseXmlTree(std::string_view xml) {
     if (FAILED(::CreateXmlReader(__uuidof(IXmlReader), reinterpret_cast<void**>(reader.GetAddressOf()), nullptr))) {
         return std::nullopt;
     }
-    if (FAILED(reader->SetInput(stream.Get()))) return std::nullopt;
+    if (FAILED(reader->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit)) ||
+        FAILED(reader->SetProperty(XmlReaderProperty_MaxElementDepth, 64)) ||
+        FAILED(reader->SetInput(stream.Get()))) {
+        return std::nullopt;
+    }
 
     XmlNode root;
     root.name = "#root";
     std::vector<std::size_t> path;
+    constexpr std::size_t kMaxDepth = 64;
+    constexpr std::size_t kMaxNodes = 4096;
+    std::size_t nodeCount = 0;
     auto tip = [&]() -> XmlNode* {
         XmlNode* cur = &root;
         for (std::size_t idx : path) cur = &cur->children[idx];
@@ -173,6 +192,7 @@ std::optional<XmlNode> parseXmlTree(std::string_view xml) {
     XmlNodeType type = XmlNodeType_None;
     while (reader->Read(&type) == S_OK) {
         if (type == XmlNodeType_Element) {
+            if (++nodeCount > kMaxNodes || path.size() >= kMaxDepth) return std::nullopt;
             const wchar_t* local = nullptr;
             UINT len = 0;
             if (SUCCEEDED(reader->GetLocalName(&local, &len)) && local) {

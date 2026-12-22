@@ -388,9 +388,8 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
         }
         const auto pinnedAddress = resolvePublicAddress(parsed);
         if (!pinnedAddress) { error = "could not resolve a public address"; return false; }
-        // A forward proxy resolves hostnames independently. Use a direct session
-        // for names so the locally validated address controls the connection.
-        // Numeric public destinations can safely retain the configured proxy.
+        // Preserve explicit user-configured HTTP/SOCKS5 proxies for all targets.
+        // Only open a direct pinned session when no explicit proxy is enabled.
         IN_ADDR literal4{};
         IN6_ADDR literal6{};
         std::wstring host = parsed.host;
@@ -399,7 +398,7 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
                              ::InetPtonW(AF_INET6, host.c_str(), &literal6) == 1;
         WinHttpHandle direct;
         HINTERNET requestSession = session;
-        if (!literal) {
+        if (!proxy.enabled && !literal) {
             direct = WinHttpHandle(::WinHttpOpen(L"OmniTune/" OT_APP_VERSION_WIDE, WINHTTP_ACCESS_TYPE_NO_PROXY,
                                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
             if (!direct.handle) { error = "could not open pinned direct session"; return false; }
@@ -419,18 +418,20 @@ bool openSafeRequest(HINTERNET session, const ProxyConfig& proxy, std::string_vi
             error = "WinHttpOpenRequest failed";
             return false;
         }
-        if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
-                                const_cast<wchar_t*>(pinnedAddress->c_str()),
-                                static_cast<DWORD>((pinnedAddress->size() + 1) * sizeof(wchar_t)))) {
-            error = "could not pin the HTTP destination";
-            return false;
+        if (!proxy.enabled) {
+            if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
+                                    const_cast<wchar_t*>(pinnedAddress->c_str()),
+                                    static_cast<DWORD>((pinnedAddress->size() + 1) * sizeof(wchar_t)))) {
+                error = "could not pin the HTTP destination";
+                return false;
+            }
         }
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         if (!::WinHttpSetOption(request.handle, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
             error = "could not disable automatic HTTP redirects";
             return false;
         }
-        if (literal) applyRequestProxyCredentials(request.handle, proxy);
+        if (proxy.enabled) applyRequestProxyCredentials(request.handle, proxy);
         const void* payload = activeBody.empty() ? WINHTTP_NO_REQUEST_DATA : activeBody.data();
         const DWORD payloadBytes = static_cast<DWORD>(activeBody.size());
         if (!::WinHttpSendRequest(request.handle, requestHeaders.c_str(), static_cast<DWORD>(-1),
@@ -779,6 +780,7 @@ bool HttpClient::stream(std::string_view url,
             streamInfo.contentLength = parsedLen;
     }
     const std::wstring rangeText = queryHeaderText(opened.request.handle, WINHTTP_QUERY_CONTENT_RANGE);
+    if (!rangeText.empty()) streamInfo.contentRange = toUtf8(rangeText);
     if (const auto slash = rangeText.rfind(L'/'); slash != std::wstring::npos && slash + 1 < rangeText.size()) {
         const std::string totalBytes = toUtf8(rangeText.substr(slash + 1));
         int64_t parsedTotal = -1;

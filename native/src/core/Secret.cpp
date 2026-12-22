@@ -41,6 +41,7 @@ std::optional<std::string> Secret::unprotect(std::string_view blob) {
         return std::nullopt;
 
     std::string text(reinterpret_cast<const char*>(out.pbData), out.cbData);
+    ::SecureZeroMemory(out.pbData, out.cbData);
     ::LocalFree(out.pbData);
     return text;
 }

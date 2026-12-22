@@ -63,6 +63,13 @@ bool githubAssetUrl(std::string_view url) {
     return lower(std::move(head)) == prefix;
 }
 
+bool canonicalReleasePageUrl(std::string_view url) {
+    constexpr std::string_view prefix = "https://github.com/soupashh-ship-it/omnitune-windows/releases/";
+    if (url.size() <= prefix.size()) return false;
+    if (url.find_first_of("\r\n\t ") != std::string_view::npos) return false;
+    return lower(std::string(url.substr(0, prefix.size()))) == prefix;
+}
+
 std::string getString(const nlohmann::json& value, const char* key) {
     if (!value.is_object()) return {};
     const auto found = value.find(key);
@@ -165,7 +172,8 @@ bool parseReleaseDocument(const std::string& document, ReleaseInfo& release, std
     release.name = getString(root, "name");
     if (release.name.empty()) release.name = release.tag;
     release.notes = getString(root, "body");
-    release.pageUrl = getString(root, "html_url");
+    const std::string rawPageUrl = getString(root, "html_url");
+    release.pageUrl = canonicalReleasePageUrl(rawPageUrl) ? rawPageUrl : std::string{};
     if (const auto assets = root.find("assets"); assets != root.end() && assets->is_array()) {
         for (const auto& item : *assets) {
             ReleaseAsset asset;
@@ -181,19 +189,54 @@ bool parseReleaseDocument(const std::string& document, ReleaseInfo& release, std
 }
 
 std::string checksumFromNotes(const std::string& notes, const std::string& assetName) {
+    if (assetName.empty()) return {};
+    const std::string assetLower = lower(assetName);
     std::istringstream lines(notes);
     std::string line;
+    auto trimView = [](std::string_view sv) {
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '`'))
+            sv.remove_prefix(1);
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '`'))
+            sv.remove_suffix(1);
+        return sv;
+    };
     while (std::getline(lines, line)) {
-        const auto hashAt = lower(line).find("sha256");
-        if (hashAt == std::string::npos || lower(line).find(lower(assetName)) == std::string::npos) continue;
-        const auto separator = line.find_first_of(":=", hashAt + 6);
-        if (separator == std::string::npos) continue;
-        std::string candidate = line.substr(separator + 1);
-        const auto start = candidate.find_first_of("0123456789abcdefABCDEF");
-        if (start == std::string::npos) continue;
-        candidate = candidate.substr(start, 64);
-        candidate = lower(std::move(candidate));
-        if (isHexHash(candidate)) return candidate;
+        const std::string low = lower(line);
+        const std::string_view tv = trimView(low);
+        if (tv.size() < 64) continue;
+        // Format 1: "<64hex> [ *]<assetName>"
+        if (tv.size() > 64 && isHexHash(tv.substr(0, 64)) &&
+            (tv[64] == ' ' || tv[64] == '\t')) {
+            std::string_view rest = trimView(tv.substr(64));
+            if (!rest.empty() && rest.front() == '*') rest.remove_prefix(1);
+            if (rest == assetLower) return std::string(tv.substr(0, 64));
+        }
+        // Format 2: "sha256[:=] <64hex> <assetName>"
+        if (tv.starts_with("sha256")) {
+            std::string_view after = trimView(tv.substr(6));
+            if (!after.empty() && (after.front() == ':' || after.front() == '=')) {
+                after = trimView(after.substr(1));
+                if (after.size() > 64 && isHexHash(after.substr(0, 64)) &&
+                    (after[64] == ' ' || after[64] == '\t')) {
+                    const std::string_view rest = trimView(after.substr(64));
+                    if (rest == assetLower) return std::string(after.substr(0, 64));
+                }
+            }
+        }
+        // Format 3: "<assetName>[: ]sha256[:= ]<64hex>"
+        if (tv.starts_with(assetLower)) {
+            std::string_view after = tv.substr(assetLower.size());
+            if (!after.empty() && (after.front() == ':' || after.front() == ' ' || after.front() == '\t')) {
+                after = trimView(after.substr(1));
+                if (after.starts_with("sha256")) {
+                    after = trimView(after.substr(6));
+                    if (!after.empty() && (after.front() == ':' || after.front() == '=')) {
+                        after = trimView(after.substr(1));
+                        if (after.size() == 64 && isHexHash(after)) return std::string(after);
+                    }
+                }
+            }
+        }
     }
     return {};
 }
@@ -439,12 +482,19 @@ bool launchSetup(const fs::path& setupExe, const fs::path& installDirectory, std
         error = "Verified update setup executable is missing or invalid.";
         return false;
     }
-    const std::wstring installDir = installDirectory.wstring();
+    std::wstring installDir = installDirectory.wstring();
     for (wchar_t ch : installDir) {
         if (ch < 32 || ch == L'"') {
             error = "Install directory contains unsafe characters.";
             return false;
         }
+    }
+    while (!installDir.empty() && (installDir.back() == L'\\' || installDir.back() == L'/')) {
+        installDir.pop_back();
+    }
+    if (installDir.empty()) {
+        error = "Install directory is empty.";
+        return false;
     }
     std::string company, product, version;
     if (!readVersionIdentity(setupExe, company, product, version, error) ||

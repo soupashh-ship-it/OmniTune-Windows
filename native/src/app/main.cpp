@@ -38,6 +38,7 @@
 #include "core/Wave3C2Helpers.h"
 #include "gfx/Corners.h"
 #include <dwmapi.h>
+#include <shlobj.h>
 #include "core/Audiobooks.h"
 #include "core/AutoSmartLists.h"
 #include "core/BlacklistStore.h"
@@ -11428,8 +11429,13 @@ int runApp(const LaunchOptions& options) {
             state.requestOpenReleaseNotes = false;
             if (!pendingUpdateRelease.pageUrl.empty()) {
                 const std::wstring url = ot::core::toWide(pendingUpdateRelease.pageUrl);
-                ::ShellExecuteW(window.hwnd(), L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                state.updateStatus = L"Opened release notes for v" + ot::core::toWide(pendingUpdateRelease.version) + L".";
+                if (url.starts_with(L"https://github.com/soupashh-ship-it/OmniTune-Windows/releases/") ||
+                    url.starts_with(L"https://github.com/soupashh-ship-it/omnitune-windows/releases/")) {
+                    ::ShellExecuteW(window.hwnd(), L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    state.updateStatus = L"Opened release notes for v" + ot::core::toWide(pendingUpdateRelease.version) + L".";
+                } else {
+                    state.updateStatus = L"Blocked untrusted release notes URL.";
+                }
             } else if (!pendingUpdateRelease.notes.empty()) {
                 const std::wstring firstLine = ot::core::toWide(pendingUpdateRelease.notes.substr(0, 220));
                 state.updateStatus = L"v" + ot::core::toWide(pendingUpdateRelease.version) + L": " + firstLine;
@@ -11442,16 +11448,11 @@ int runApp(const LaunchOptions& options) {
         if (state.requestOpenUninstallDialog) {
             state.requestOpenUninstallDialog = false;
             state.uninstallCommandText.clear();
-            HKEY key = nullptr;
-            if (::RegOpenKeyExW(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, 0, KEY_READ, &key) == ERROR_SUCCESS) {
-                wchar_t buf[1024]{};
-                DWORD cb = sizeof(buf);
-                DWORD type = 0;
-                if (::RegQueryValueExW(key, L"UninstallString", nullptr, &type, reinterpret_cast<BYTE*>(buf), &cb) == ERROR_SUCCESS &&
-                    (type == REG_SZ || type == REG_EXPAND_SZ)) {
-                    state.uninstallCommandText = buf;
-                }
-                ::RegCloseKey(key);
+            wchar_t buf[1024]{};
+            DWORD cb = sizeof(buf);
+            if (::RegGetValueW(HKEY_CURRENT_USER, ot::setup::kUninstallSubKey, L"UninstallString",
+                               RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, buf, &cb) == ERROR_SUCCESS) {
+                state.uninstallCommandText = buf;
             }
             state.uninstallConfirmOpen = true;
             ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::UninstallConfirmDialog);
@@ -11459,17 +11460,57 @@ int runApp(const LaunchOptions& options) {
         }
         if (state.requestConfirmUninstall) {
             state.requestConfirmUninstall = false;
+            bool launched = false;
             if (!state.uninstallCommandText.empty()) {
-                std::wstring cmd = state.uninstallCommandText;
-                STARTUPINFOW si{};
-                si.cb = sizeof(si);
-                PROCESS_INFORMATION pi{};
-                if (::CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-                    ::CloseHandle(pi.hThread);
-                    ::CloseHandle(pi.hProcess);
-                    ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
+                std::wstring_view raw(state.uninstallCommandText);
+                while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t')) raw.remove_prefix(1);
+                std::wstring exeText;
+                std::wstring argsText;
+                if (!raw.empty() && raw.front() == L'"') {
+                    raw.remove_prefix(1);
+                    const auto endQuote = raw.find(L'"');
+                    if (endQuote != std::wstring_view::npos) {
+                        exeText.assign(raw.substr(0, endQuote));
+                        argsText.assign(raw.substr(endQuote + 1));
+                    }
                 } else {
-                    ot::core::Log::warn("Uninstall", "CreateProcessW failed, GetLastError=" + std::to_string(::GetLastError()));
+                    const auto sp = raw.find_first_of(L" \t");
+                    exeText.assign(raw.substr(0, sp));
+                    if (sp != std::wstring_view::npos) argsText.assign(raw.substr(sp));
+                }
+                while (!argsText.empty() && (argsText.front() == L' ' || argsText.front() == L'\t')) {
+                    argsText.erase(argsText.begin());
+                }
+                wchar_t selfPathBuf[MAX_PATH]{};
+                const DWORD selfLen = ::GetModuleFileNameW(nullptr, selfPathBuf, MAX_PATH);
+                std::error_code ec;
+                const fs::path exePath = fs::weakly_canonical(fs::path(exeText), ec);
+                const bool exeOk = !ec && !exeText.empty() && selfLen > 0 && selfLen < MAX_PATH;
+                const fs::path expectedDir = exeOk ? fs::weakly_canonical(fs::path(selfPathBuf).parent_path(), ec) : fs::path{};
+                const DWORD attrs = exeOk ? ::GetFileAttributesW(exePath.c_str()) : INVALID_FILE_ATTRIBUTES;
+                const bool safeFile = exeOk && !ec && attrs != INVALID_FILE_ATTRIBUTES &&
+                                      (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
+                                      fs::is_regular_file(exePath, ec) &&
+                                      _wcsicmp(exePath.parent_path().c_str(), expectedDir.c_str()) == 0;
+                if (safeFile) {
+                    std::wstring cmdLine = L"\"" + exePath.wstring() + L"\"";
+                    if (!argsText.empty()) cmdLine += L" " + argsText;
+                    STARTUPINFOW si{};
+                    si.cb = sizeof(si);
+                    PROCESS_INFORMATION pi{};
+                    if (::CreateProcessW(exePath.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                                         exePath.parent_path().c_str(), &si, &pi)) {
+                        ::CloseHandle(pi.hThread);
+                        ::CloseHandle(pi.hProcess);
+                        ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
+                        launched = true;
+                    } else {
+                        ot::core::Log::warn("Uninstall", "CreateProcessW failed, GetLastError=" + std::to_string(::GetLastError()));
+                    }
+                } else {
+                    ot::core::Log::warn("Uninstall", "Rejected unexpected UninstallString target outside install directory");
+                }
+                if (!launched) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Could not launch the OmniTune uninstaller."), ot::core::nowUnixMs());
                 }
             } else {
@@ -12330,11 +12371,18 @@ int runApp(const LaunchOptions& options) {
             state.requestOpenSpotifyPlaylistId.clear();
             constexpr std::string_view prefix = "spotify:playlist:";
             if (playlistId.rfind(prefix, 0) == 0) playlistId.erase(0, prefix.size());
-            const std::wstring url = ot::core::toWide("https://open.spotify.com/playlist/" + playlistId);
-            const auto result = reinterpret_cast<INT_PTR>(::ShellExecuteW(window.hwnd(), L"open", url.c_str(),
-                                                                          nullptr, nullptr, SW_SHOWNORMAL));
-            state.albumStatus = result > 32 ? L"Opened this playlist in Spotify."
-                                             : L"Windows could not open the Spotify playlist.";
+            const bool validId = !playlistId.empty() && std::all_of(playlistId.begin(), playlistId.end(), [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+            });
+            if (validId) {
+                const std::wstring url = ot::core::toWide("https://open.spotify.com/playlist/" + playlistId);
+                const auto result = reinterpret_cast<INT_PTR>(::ShellExecuteW(window.hwnd(), L"open", url.c_str(),
+                                                                              nullptr, nullptr, SW_SHOWNORMAL));
+                state.albumStatus = result > 32 ? L"Opened this playlist in Spotify."
+                                                 : L"Windows could not open the Spotify playlist.";
+            } else {
+                state.albumStatus = L"Invalid Spotify playlist identifier.";
+            }
             handled = true;
         }
         if (state.requestArtistFollow) {
@@ -14769,8 +14817,10 @@ int runApp(const LaunchOptions& options) {
                 }
             }
             if (!pathToReveal.empty()) {
-                const std::wstring arg = L"/select,\"" + pathToReveal + L"\"";
-                ::ShellExecuteW(window.hwnd(), L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+                if (LPITEMIDLIST pidl = ::ILCreateFromPathW(pathToReveal.c_str())) {
+                    ::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+                    ::ILFree(pidl);
+                }
             }
             handled = true;
         }
