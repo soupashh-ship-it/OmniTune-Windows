@@ -160,7 +160,7 @@ ConnectScreenOverlay::ConnectScreenOverlay(ShellState& state) : state_(state) {
     focusable = false;
     hitTestVisible = true;
 
-    langBtn_ = add<ActionSlot>(L"Choose interface language");
+    langBtn_ = add<ActionSlot>(ot::core::trW(L"Choose interface language"));
     langBtn_->onClick = [this] { openLanguageMenu(); };
     langBtn_->onPaint = [this](ot::gfx::Renderer& r, const Rect& b, bool hov, bool prs) {
         const std::wstring label = currentLanguageLabel(state_);
@@ -170,37 +170,37 @@ ConnectScreenOverlay::ConnectScreenOverlay(ShellState& state) : state_(state) {
         r.drawText(label + L"  \u25BE", b, 11.5f, state_.theme.fgSecondary, TextAlign::Center, false);
     };
 
-    ytmBtn_ = add<ActionSlot>(L"Browse and stream with no account required");
+    ytmBtn_ = add<ActionSlot>(ot::core::trW(L"Browse and stream with no account required"));
     ytmBtn_->onClick = [this] { choose("ytm"); };
     ytmBtn_->onPaint = [this](ot::gfx::Renderer& r, const Rect& b, bool hov, bool prs) {
-        paintPillButton(r, state_, b, L"YouTube Music (Open / No Sign-In)", true, hov, prs, L"icons/16/play.svg");
+        paintPillButton(r, state_, b, ot::core::trW(L"YouTube Music (Open / No Sign-In)"), true, hov, prs, L"icons/16/play.svg");
     };
 
-    ytmSignInBtn_ = add<ActionSlot>(L"Open YouTube Music sign-in & cookie settings");
+    ytmSignInBtn_ = add<ActionSlot>(ot::core::trW(L"Open YouTube Music sign-in & cookie settings"));
     ytmSignInBtn_->onClick = [this] { choose("ytm-signin"); };
     ytmSignInBtn_->onPaint = [this](ot::gfx::Renderer& r, const Rect& b, bool hov, bool prs) {
-        paintPillButton(r, state_, b, L"Sign in to YouTube Music", false, hov, prs, L"icons/16/user.svg");
+        paintPillButton(r, state_, b, ot::core::trW(L"Sign in to YouTube Music"), false, hov, prs, L"icons/16/user.svg");
     };
 
-    spotifyBtn_ = add<ActionSlot>(L"Connect your Spotify account");
+    spotifyBtn_ = add<ActionSlot>(ot::core::trW(L"Connect your Spotify account"));
     spotifyBtn_->onClick = [this] { choose("spotify"); };
     spotifyBtn_->onPaint = [this](ot::gfx::Renderer& r, const Rect& b, bool hov, bool prs) {
-        paintPillButton(r, state_, b, L"Connect Spotify", false, hov, prs, L"icons/16/spotify-link.svg");
+        paintPillButton(r, state_, b, ot::core::trW(L"Connect Spotify"), false, hov, prs, L"icons/16/spotify-link.svg");
     };
 
-    mbBtn_ = add<ActionSlot>(L"Open music metadata catalog: MusicBrainz and ListenBrainz");
+    mbBtn_ = add<ActionSlot>(ot::core::trW(L"Open music metadata catalog: MusicBrainz and ListenBrainz"));
     mbBtn_->onClick = [this] { choose("mb"); };
     mbBtn_->onPaint = [this](ot::gfx::Renderer& r, const Rect& b, bool hov, bool prs) {
-        paintEditorialOption(r, state_, b, L"MusicBrainz / Open Catalog",
-                             L"Community metadata & ListenBrainz discovery",
+        paintEditorialOption(r, state_, b, ot::core::trW(L"MusicBrainz / Open Catalog"),
+                             ot::core::trW(L"Community metadata & ListenBrainz discovery"),
                              L"icons/16/album.svg", hov, prs);
     };
 
-    localBtn_ = add<ActionSlot>(L"Pick folders of MP3, FLAC, M4A, or OGG files on this PC");
+    localBtn_ = add<ActionSlot>(ot::core::trW(L"Pick folders of MP3, FLAC, M4A, or OGG files on this PC"));
     localBtn_->onClick = [this] { choose("local"); };
     localBtn_->onPaint = [this](ot::gfx::Renderer& r, const Rect& b, bool hov, bool prs) {
-        paintEditorialOption(r, state_, b, L"Local Music Folders",
-                             L"Scan and play files stored on your computer",
+        paintEditorialOption(r, state_, b, ot::core::trW(L"Local Music Folders"),
+                             ot::core::trW(L"Scan and play files stored on your computer"),
                              L"icons/16/folder.svg", hov, prs);
     };
 }
@@ -356,21 +356,21 @@ void ConnectScreenOverlay::paint(Canvas& c) {
         }
         r.drawTextStyled(L"OmniTune", {full.left + 74.0f, full.top + 24.0f, full.left + 260.0f, full.top + 52.0f},
                          19.0f, state_.theme.fgPrimary, TextAlign::Left, 700, 0.0f, 0.0f, false, TextFont::Interface);
-        r.drawText(L"NATIVE \u00B7 DIRECT2D \u00B7 NO ACCOUNT REQUIRED",
+        r.drawText(ot::core::trW(L"NATIVE \u00B7 DIRECT2D \u00B7 NO ACCOUNT REQUIRED"),
                    {full.left + 36.0f, full.top + 60.0f, full.left + 440.0f, full.top + 76.0f},
                    9.5f, state_.theme.fgTertiary, TextAlign::Left, false, false, TextFont::Monospace);
     }
 
     // Hero copy (left column / top).
-    r.drawTextStyled(L"Your music,", hero1_, heroSize_, state_.theme.fgPrimary,
+    r.drawTextStyled(ot::core::trW(L"Your music,"), hero1_, heroSize_, state_.theme.fgPrimary,
                      TextAlign::Left, 700, 0.0f, 0.0f, false, TextFont::Interface);
-    r.drawTextStyled(L"your rules.", hero2_, heroSize_, state_.theme.fgPrimary,
+    r.drawTextStyled(ot::core::trW(L"your rules."), hero2_, heroSize_, state_.theme.fgPrimary,
                      TextAlign::Left, 300, 0.0f, 0.0f, false, TextFont::Interface);
-    r.drawText(L"Songs, albums, podcasts, and artists come from open catalogs or your own folders. Audio stays fast, private, and on your machine.",
+    r.drawText(ot::core::trW(L"Songs, albums, podcasts, and artists come from open catalogs or your own folders. Audio stays fast, private, and on your machine."),
                sub_, 14.0f, state_.theme.fgSecondary, TextAlign::Left, false, true);
 
     // Right column: steps & divider.
-    r.drawText(L"HOW IT WORKS", stepsHead_, 9.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    r.drawText(ot::core::trW(L"HOW IT WORKS"), stepsHead_, 9.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
     static constexpr const wchar_t* kSteps[3] = {
         L"Pick a starting catalog or local music folders — you can switch anytime.",
         L"Likes, playlists, stats, and themes stay locally on this device.",
@@ -387,7 +387,7 @@ void ConnectScreenOverlay::paint(Canvas& c) {
     }
 
     r.fillRect(dividerRect_, state_.theme.hairlineSubtle, 0.0f);
-    r.drawText(L"OR START WITH", altHead_, 9.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
+    r.drawText(ot::core::trW(L"OR START WITH"), altHead_, 9.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
 
     paintChildren(c);
 }

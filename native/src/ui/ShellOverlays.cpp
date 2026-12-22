@@ -1,4 +1,5 @@
 #include "ui/ShellOverlays.h"
+#include "core/I18n.h"
 #include "ui/ConnectScreen.h"
 #include "core/ShareCard.h"
 #include "app/Shortcuts.h"
@@ -169,7 +170,7 @@ protected:
 class ShortcutSheetOverlay final : public ModalPanelOverlay {
 public:
     explicit ShortcutSheetOverlay(ShellState& state) : ModalPanelOverlay(state) {
-        close_ = add<ModalSlot>(L"Close shortcuts");
+        close_ = add<ModalSlot>(ot::core::trW(L"Close shortcuts"));
         close_->onClick = [this] { closeFromUi(); };
     }
     bool coversWindow() const override { return true; }
@@ -183,12 +184,12 @@ public:
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
         using namespace ot::app::shortcuts;
-        r.drawText(L"Keyboard shortcuts", {panel_.left+24, panel_.top+11, panel_.right-116, panel_.top+43},
+        r.drawText(ot::core::trW(L"Keyboard shortcuts"), {panel_.left+24, panel_.top+11, panel_.right-116, panel_.top+43},
                    21, state_.theme.fgPrimary, TextAlign::Left, true);
         const Rect cb{panel_.right-96, panel_.top+12, panel_.right-20, panel_.top+42};
         r.fillRect(cb, state_.theme.bgRaised, 15.f);
         r.strokeRect(cb, state_.theme.hairlineStrong, 1.f, 15.f);
-        r.drawText(L"Close", {cb.left, cb.top + 7.5f, cb.right, cb.bottom}, 11.5f, state_.theme.fgPrimary, TextAlign::Center, true);
+        r.drawText(ot::core::trW(L"Close"), {cb.left, cb.top + 7.5f, cb.right, cb.bottom}, 11.5f, state_.theme.fgPrimary, TextAlign::Center, true);
         r.fillRect({panel_.left+24, panel_.top+51, panel_.right-24, panel_.top+52}, state_.theme.hairlineStrong);
         std::vector<const Action*> list;
         for (auto cat : {Category::Playback, Category::Navigation, Category::View})
@@ -272,15 +273,15 @@ public:
 
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
-        r.drawText(L"Cast to device", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 210.0f, panel_.top + 46.0f},
+        r.drawText(ot::core::trW(L"Cast to device"), {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 210.0f, panel_.top + 46.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
         const Rect scanBtn = castPickerScanRect(panel_);
         paintControlSurface(r, state_, scanBtn, 8.0f, false, false, false);
-        paintButtonLabel(r, state_.castDiscovering ? L"Scanning..." : L"Scan LAN", scanBtn, 11.0f, state_.theme.fgPrimary, true);
+        paintButtonLabel(r, state_.castDiscovering ? ot::core::trW(L"Scanning...") : ot::core::trW(L"Scan LAN"), scanBtn, 11.0f, state_.theme.fgPrimary, true);
 
         const Rect closeBtn = castPickerCloseRect(panel_);
         paintControlSurface(r, state_, closeBtn, 8.0f, false, true, false);
-        paintButtonLabel(r, L"Close", closeBtn, 11.0f, state_.theme.onAccent, true);
+        paintButtonLabel(r, ot::core::trW(L"Close"), closeBtn, 11.0f, state_.theme.onAccent, true);
 
         const std::wstring sub = state_.castConnected
                                      ? (L"Active: " + state_.castActiveDeviceName + L" (" + state_.castActiveKind + L")")
@@ -309,13 +310,13 @@ protected:
             const Rect localRow{panel_.left + 20.0f, panel_.top + 96.0f, panel_.right - 20.0f, panel_.top + 150.0f};
             r.fillRect(localRow, state_.theme.accent.withAlpha(0.14f), radii().surface);
             r.strokeRect(localRow, state_.theme.accent.withAlpha(0.65f), 1.0f, radii().surface);
-            r.drawText(L"This computer", {localRow.left + 14.0f, localRow.top + 8.0f, localRow.right - 108.0f, localRow.top + 28.0f},
+            r.drawText(ot::core::trW(L"This computer"), {localRow.left + 14.0f, localRow.top + 8.0f, localRow.right - 108.0f, localRow.top + 28.0f},
                        13.0f, state_.theme.fgPrimary, TextAlign::Left, true);
-            r.drawText(L"System default audio output", {localRow.left + 14.0f, localRow.top + 28.0f, localRow.right - 108.0f, localRow.bottom - 6.0f},
+            r.drawText(ot::core::trW(L"System default audio output"), {localRow.left + 14.0f, localRow.top + 28.0f, localRow.right - 108.0f, localRow.bottom - 6.0f},
                        11.0f, state_.theme.fgSecondary);
             r.drawText(L"ACTIVE", {localRow.right - 96.0f, localRow.top + 18.0f, localRow.right - 14.0f, localRow.bottom - 10.0f},
                        10.0f, state_.theme.accent, TextAlign::Right, true, false, TextFont::Monospace);
-            r.drawText(L"No Chromecast, Sonos, or DLNA speakers discovered on local adapters yet.",
+            r.drawText(ot::core::trW(L"No Chromecast, Sonos, or DLNA speakers discovered on local adapters yet."),
                        {panel_.left + 20.0f, panel_.top + 178.0f, panel_.right - 20.0f, panel_.top + 214.0f}, 12.0f,
                        state_.theme.fgTertiary, TextAlign::Center);
         }
@@ -323,17 +324,17 @@ protected:
         if (state_.castConnected) {
             const Rect pp = castPickerPlayPauseRect(panel_);
             r.fillRect(pp, state_.theme.accent, pp.height() * 0.5f);
-            paintButtonLabel(r, state_.castPlaying ? L"Pause" : L"Play", pp, 11.5f, state_.theme.bgBase, true);
+            paintButtonLabel(r, state_.castPlaying ? ot::core::trW(L"Pause") : ot::core::trW(L"Play"), pp, 11.5f, state_.theme.bgBase, true);
 
             const Rect vd = castPickerVolDownRect(panel_);
             r.fillRect(vd, state_.theme.bgElevated, vd.height() * 0.5f);
             r.strokeRect(vd, state_.theme.hairlineDefault, 1.0f, vd.height() * 0.5f);
-            paintButtonLabel(r, L"Vol -", vd, 11.0f, state_.theme.fgSecondary, true);
+            paintButtonLabel(r, ot::core::trW(L"Vol -"), vd, 11.0f, state_.theme.fgSecondary, true);
 
             const Rect vu = castPickerVolUpRect(panel_);
             r.fillRect(vu, state_.theme.bgElevated, vu.height() * 0.5f);
             r.strokeRect(vu, state_.theme.hairlineDefault, 1.0f, vu.height() * 0.5f);
-            paintButtonLabel(r, L"Vol +", vu, 11.0f, state_.theme.fgSecondary, true);
+            paintButtonLabel(r, ot::core::trW(L"Vol +"), vu, 11.0f, state_.theme.fgSecondary, true);
 
             const std::wstring volText = std::to_wstring(state_.castVolumePercent) + L"%  " + state_.castStateText;
             r.drawText(volText, {vu.right + 10.0f, panel_.bottom - 44.0f, panel_.right - 128.0f, panel_.bottom - 20.0f},
@@ -342,7 +343,7 @@ protected:
             const Rect dc = castPickerDisconnectRect(panel_);
             r.fillRect(dc, state_.theme.bgElevated, dc.height() * 0.5f);
             r.strokeRect(dc, state_.theme.hairlineDefault, 1.0f, dc.height() * 0.5f);
-            paintButtonLabel(r, L"Disconnect", dc, 11.0f, state_.theme.fgPrimary, true);
+            paintButtonLabel(r, ot::core::trW(L"Disconnect"), dc, 11.0f, state_.theme.fgPrimary, true);
         }
     }
 
@@ -376,9 +377,9 @@ public:
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
         ensureRemoteQrMatrix(state_);
-        r.drawText(L"Pair your phone", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+        r.drawText(ot::core::trW(L"Pair your phone"), {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Scan with your phone's camera on the same Wi-Fi, or enter the code below.",
+        r.drawText(ot::core::trW(L"Scan with your phone's camera on the same Wi-Fi, or enter the code below."),
                    {panel_.left + 20.0f, panel_.top + 48.0f, panel_.right - 20.0f, panel_.top + 74.0f}, 11.5f,
                    state_.theme.fgSecondary);
 
@@ -407,7 +408,7 @@ protected:
             }
         } else {
             r.drawText(!state_.remoteError.empty() ? state_.remoteError
-                                                   : L"Enable Phone remote server in Settings to generate the LAN QR code.",
+                                                   : ot::core::trW(L"Enable Phone remote server in Settings to generate the LAN QR code."),
                        {qrCard.left + 16.0f, qrCard.top + 96.0f, qrCard.right - 16.0f, qrCard.bottom - 16.0f}, 12.0f,
                        Color{0.25f, 0.27f, 0.30f, 1.0f}, TextAlign::Center);
         }
@@ -433,11 +434,11 @@ protected:
         const Rect rotBtn = remoteQrRotateRect(panel_);
         r.fillRect(rotBtn, state_.theme.bgRaised, rotBtn.height() * 0.5f);
         r.strokeRect(rotBtn, state_.theme.hairlineDefault, 1.0f, rotBtn.height() * 0.5f);
-        r.drawText(L"New code", {rotBtn.left + 4.0f, rotBtn.top + 8.0f, rotBtn.right - 4.0f, rotBtn.bottom - 5.0f},
+        r.drawText(ot::core::trW(L"New code"), {rotBtn.left + 4.0f, rotBtn.top + 8.0f, rotBtn.right - 4.0f, rotBtn.bottom - 5.0f},
                    12.0f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = remoteQrCloseRect(panel_);
         r.fillRect(closeBtn, state_.theme.accent, closeBtn.height() * 0.5f);
-        r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+        r.drawText(ot::core::trW(L"Close"), {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    12.0f, state_.theme.bgBase, TextAlign::Center, true);
     }
 
@@ -491,7 +492,7 @@ public:
 
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
-        r.drawText(L"Music video match", {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
+        r.drawText(ot::core::trW(L"Music video match"), {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 46.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
         const std::wstring sub = state_.videoPickerSearching
                                      ? L"Searching YouTube music video candidates..."
@@ -519,25 +520,25 @@ protected:
             }
         }
         if (!state_.videoPickerSearching && state_.videoPickerChoices.empty()) {
-            r.drawText(L"No video candidates found for this track.",
+            r.drawText(ot::core::trW(L"No video candidates found for this track."),
                        {panel_.left + 20.0f, panel_.top + 140.0f, panel_.right - 20.0f, panel_.top + 170.0f}, 13.0f,
                        state_.theme.fgTertiary, TextAlign::Center);
         }
         const Rect origBtn = videoPickerOriginalRect(panel_);
         r.fillRect(origBtn, state_.theme.bgRaised, origBtn.height() * 0.5f);
         r.strokeRect(origBtn, state_.theme.hairlineDefault, 1.0f, origBtn.height() * 0.5f);
-        r.drawText(L"Use track upload",
+        r.drawText(ot::core::trW(L"Use track upload"),
                    {origBtn.left + 4.0f, origBtn.top + 8.0f, origBtn.right - 4.0f, origBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect offBtn = videoPickerDisableRect(panel_);
         r.fillRect(offBtn, state_.theme.bgRaised, offBtn.height() * 0.5f);
         r.strokeRect(offBtn, state_.theme.hairlineDefault, 1.0f, offBtn.height() * 0.5f);
-        r.drawText(L"Cover only",
+        r.drawText(ot::core::trW(L"Cover only"),
                    {offBtn.left + 4.0f, offBtn.top + 8.0f, offBtn.right - 4.0f, offBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = videoPickerCloseRect(panel_);
         r.fillRect(closeBtn, state_.theme.accent, closeBtn.height() * 0.5f);
-        r.drawText(L"Close",
+        r.drawText(ot::core::trW(L"Close"),
                    {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    11.5f, state_.theme.bgBase, TextAlign::Center, true);
     }
@@ -559,7 +560,7 @@ public:
         searchBox_->onSubmit = [this](const std::wstring&) { submitSearchOrUrl(); };
         searchBox_->onEscape = [this] { closeFromUi(); };
 
-        searchBtn_ = add<ModalSlot>(L"Search or use URL");
+        searchBtn_ = add<ModalSlot>(ot::core::trW(L"Search or use URL"));
         searchBtn_->onClick = [this] { submitSearchOrUrl(); };
 
         for (int i = 0; i < 6; ++i) {
@@ -575,12 +576,12 @@ public:
             };
         }
 
-        clearBtn_ = add<ModalSlot>(L"Clear pinned match");
+        clearBtn_ = add<ModalSlot>(ot::core::trW(L"Clear pinned match"));
         clearBtn_->onClick = [this] {
             state_.requestMatchPickerClearPin = true;
             closeFromUi();
         };
-        closeBtn_ = add<ModalSlot>(L"Close");
+        closeBtn_ = add<ModalSlot>(ot::core::trW(L"Close"));
         closeBtn_->onClick = [this] { closeFromUi(); };
     }
 
@@ -619,7 +620,7 @@ protected:
 
     void paintPanelContent(ot::gfx::Renderer& r) override {
         syncFromState();
-        r.drawText(L"Wrong match? Change YouTube source",
+        r.drawText(ot::core::trW(L"Wrong match? Change YouTube source"),
                    {panel_.left + 20.0f, panel_.top + 18.0f, panel_.right - 20.0f, panel_.top + 44.0f},
                    17.5f, state_.theme.fgPrimary, TextAlign::Left, true);
         std::wstring sub = state_.matchPickerTrackTitle;
@@ -631,7 +632,7 @@ protected:
 
         const Rect sBtn{panel_.right - 114.0f, panel_.top + 82.0f, panel_.right - 20.0f, panel_.top + 120.0f};
         paintControlSurface(r, state_, sBtn, sBtn.height() * 0.5f, false, true, false);
-        paintButtonLabel(r, L"Search", sBtn, 11.5f, state_.theme.onAccent, true);
+        paintButtonLabel(r, ot::core::trW(L"Search"), sBtn, 11.5f, state_.theme.onAccent, true);
 
         const std::size_t maxShow = (std::min<std::size_t>)(6, state_.matchPickerChoices.size());
         for (std::size_t i = 0; i < maxShow; ++i) {
@@ -675,17 +676,17 @@ protected:
             }
         }
         if (!state_.matchPickerSearching && state_.matchPickerChoices.empty()) {
-            r.drawText(L"Paste a YouTube / YouTube Music link, 11-char video ID, or search keywords above.",
+            r.drawText(ot::core::trW(L"Paste a YouTube / YouTube Music link, 11-char video ID, or search keywords above."),
                        {panel_.left + 28.0f, panel_.top + 210.0f, panel_.right - 28.0f, panel_.top + 260.0f},
                        12.5f, state_.theme.fgTertiary, TextAlign::Center, false, true);
         }
 
         const Rect clr{panel_.left + 20.0f, panel_.bottom - 50.0f, panel_.left + 168.0f, panel_.bottom - 16.0f};
         paintControlSurface(r, state_, clr, clr.height() * 0.5f, false, false, false);
-        paintButtonLabel(r, L"Reset to Auto", clr, 11.0f, state_.theme.fgSecondary, false);
+        paintButtonLabel(r, ot::core::trW(L"Reset to Auto"), clr, 11.0f, state_.theme.fgSecondary, false);
         const Rect cls{panel_.right - 110.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f};
         paintControlSurface(r, state_, cls, cls.height() * 0.5f, false, true, false);
-        paintButtonLabel(r, L"Close", cls, 11.0f, state_.theme.onAccent, true);
+        paintButtonLabel(r, ot::core::trW(L"Close"), cls, 11.0f, state_.theme.onAccent, true);
     }
 
 private:
@@ -719,13 +720,13 @@ private:
 class ImportDialogOverlay final : public ModalPanelOverlay {
 public:
     explicit ImportDialogOverlay(ShellState& state) : ModalPanelOverlay(state) {
-        spotifyZipBtn_ = add<ModalSlot>(L"Import Spotify Data Export ZIP");
+        spotifyZipBtn_ = add<ModalSlot>(ot::core::trW(L"Import Spotify Data Export ZIP"));
         spotifyZipBtn_->onClick = [this] { state_.requestImportSpotifyZip = true; };
-        spotifyHistBtn_ = add<ModalSlot>(L"Import Spotify Listening History");
+        spotifyHistBtn_ = add<ModalSlot>(ot::core::trW(L"Import Spotify Listening History"));
         spotifyHistBtn_->onClick = [this] { state_.requestImportSpotifyHistory = true; };
-        playlistFileBtn_ = add<ModalSlot>(L"Import Playlist File");
+        playlistFileBtn_ = add<ModalSlot>(ot::core::trW(L"Import Playlist File"));
         playlistFileBtn_->onClick = [this] { state_.requestImportPlaylistFile = true; };
-        closeBtn_ = add<ModalSlot>(L"Close");
+        closeBtn_ = add<ModalSlot>(ot::core::trW(L"Close"));
         closeBtn_->onClick = [this] {
             if (state_.importDialogBusy) state_.requestImportDialogCancel = true;
             else closeFromUi();
@@ -805,7 +806,7 @@ protected:
         }
         const Rect cls{panel_.right - 122.0f, panel_.bottom - 50.0f, panel_.right - 20.0f, panel_.bottom - 16.0f};
         paintControlSurface(r, state_, cls, cls.height() * 0.5f, false, !state_.importDialogBusy, false);
-        paintButtonLabel(r, state_.importDialogBusy ? L"Cancel" : L"Done", cls, 11.5f,
+        paintButtonLabel(r, state_.importDialogBusy ? ot::core::trW(L"Cancel") : ot::core::trW(L"Done"), cls, 11.5f,
                          state_.importDialogBusy ? state_.theme.fgPrimary : state_.theme.onAccent, true);
     }
 
@@ -837,13 +838,13 @@ public:
         genreBox_ = makeField(L"Genre", &ShellState::TagEditorState::genre, 80);
         commentBox_ = makeField(L"Comment", &ShellState::TagEditorState::comment, 500);
 
-        pickCoverBtn_ = add<ModalSlot>(L"Choose cover image (JPEG / PNG)");
+        pickCoverBtn_ = add<ModalSlot>(ot::core::trW(L"Choose cover image (JPEG / PNG)"));
         pickCoverBtn_->onClick = [this] { state_.requestTagEditorPickCover = true; };
-        removeCoverBtn_ = add<ModalSlot>(L"Remove embedded cover art");
+        removeCoverBtn_ = add<ModalSlot>(ot::core::trW(L"Remove embedded cover art"));
         removeCoverBtn_->onClick = [this] { state_.requestTagEditorRemoveCover = true; };
-        cancelBtn_ = add<ModalSlot>(L"Cancel");
+        cancelBtn_ = add<ModalSlot>(ot::core::trW(L"Cancel"));
         cancelBtn_->onClick = [this] { closeFromUi(); };
-        saveBtn_ = add<ModalSlot>(L"Save tags & cover");
+        saveBtn_ = add<ModalSlot>(ot::core::trW(L"Save tags & cover"));
         saveBtn_->onClick = [this] {
             if (!state_.tagEditor.busy) state_.requestTagEditorSave = true;
         };
@@ -934,7 +935,7 @@ protected:
         if (!hasCover || !r.drawCachedCover(te.coverPreviewPath, coverRect_, 1.0f, radii().art)) {
             r.fillVerticalGradient(coverRect_, th.bgOverlay, th.bgBase, radii().art);
             r.strokeRect(coverRect_, th.hairlineDefault, 1.0f, radii().art);
-            r.drawText(te.coverRemoved ? L"REMOVED" : L"NO COVER",
+            r.drawText(te.coverRemoved ? L"REMOVED" : ot::core::trW(L"NO COVER"),
                        {coverRect_.left + 8.0f, coverRect_.top + coverRect_.height() * 0.44f,
                         coverRect_.right - 8.0f, coverRect_.bottom - 12.0f},
                        10.0f, th.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
@@ -944,10 +945,10 @@ protected:
 
         const Rect pickR{coverRect_.left, coverRect_.bottom + 10.0f, coverRect_.right, coverRect_.bottom + 42.0f};
         paintControlSurface(r, state_, pickR, pickR.height() * 0.5f, false, false, false);
-        paintButtonLabel(r, L"Choose Cover", pickR, 11.0f, th.fgPrimary, false);
+        paintButtonLabel(r, ot::core::trW(L"Choose Cover"), pickR, 11.0f, th.fgPrimary, false);
         const Rect rmR{coverRect_.left, coverRect_.bottom + 48.0f, coverRect_.right, coverRect_.bottom + 80.0f};
         paintControlSurface(r, state_, rmR, 8.0f, false, false, false);
-        paintButtonLabel(r, L"Remove Cover", rmR, 11.0f, th.fgSecondary, false);
+        paintButtonLabel(r, ot::core::trW(L"Remove Cover"), rmR, 11.0f, th.fgSecondary, false);
 
         auto drawLabel = [&](TextBox* tb, const wchar_t* lbl) {
             const Rect br = tb->rect();
@@ -970,10 +971,10 @@ protected:
         }
         const Rect cancelR{panel_.right - 226.0f, panel_.bottom - 52.0f, panel_.right - 134.0f, panel_.bottom - 18.0f};
         paintControlSurface(r, state_, cancelR, 8.0f, false, false, false);
-        paintButtonLabel(r, L"Cancel", cancelR, 11.5f, th.fgSecondary, false);
+        paintButtonLabel(r, ot::core::trW(L"Cancel"), cancelR, 11.5f, th.fgSecondary, false);
         const Rect saveR{panel_.right - 124.0f, panel_.bottom - 52.0f, panel_.right - 22.0f, panel_.bottom - 18.0f};
         paintControlSurface(r, state_, saveR, 8.0f, false, true, te.busy);
-        paintButtonLabel(r, te.busy ? L"Saving\u2026" : L"Save", saveR, 11.5f, th.onAccent, true);
+        paintButtonLabel(r, te.busy ? ot::core::trW(L"Saving\u2026") : ot::core::trW(L"Save"), saveR, 11.5f, th.onAccent, true);
     }
 
 private:
@@ -1077,7 +1078,7 @@ public:
 
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
-        r.drawText(L"Wrong lyrics?", {panel_.left + 20.0f, panel_.top + 14.0f, panel_.right - 20.0f, panel_.top + 40.0f},
+        r.drawText(ot::core::trW(L"Wrong lyrics?"), {panel_.left + 20.0f, panel_.top + 14.0f, panel_.right - 20.0f, panel_.top + 40.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
         // D5-03: Free-text manual search bar + Search button inside Wrong lyrics? picker.
         const Rect queryBox{panel_.left + 20.0f, panel_.top + 46.0f, panel_.right - 110.0f, panel_.top + 72.0f};
@@ -1093,7 +1094,7 @@ protected:
         const Rect searchBtn{panel_.right - 102.0f, panel_.top + 46.0f, panel_.right - 20.0f, panel_.top + 72.0f};
         r.fillRect(searchBtn, state_.theme.accent.withAlpha(0.18f), searchBtn.height() * 0.5f);
         r.strokeRect(searchBtn, state_.theme.accent.withAlpha(0.65f), 1.0f, searchBtn.height() * 0.5f);
-        r.drawText(L"Search", {searchBtn.left + 4.0f, searchBtn.top + 5.0f, searchBtn.right - 4.0f, searchBtn.bottom - 4.0f},
+        r.drawText(ot::core::trW(L"Search"), {searchBtn.left + 4.0f, searchBtn.top + 5.0f, searchBtn.right - 4.0f, searchBtn.bottom - 4.0f},
                    11.0f, state_.theme.accent, TextAlign::Center, true);
         const std::size_t maxShow = (std::min<std::size_t>)(5, state_.lyricsPickerChoices.size());
         for (std::size_t i = 0; i < maxShow; ++i) {
@@ -1127,28 +1128,28 @@ protected:
                            state_.theme.hairlineSubtle.withAlpha(0.6f), 4.0f);
             }
         } else if (!state_.lyricsPickerSearching && state_.lyricsPickerChoices.empty()) {
-            r.drawText(L"No lyric candidates matched this track yet.",
+            r.drawText(ot::core::trW(L"No lyric candidates matched this track yet."),
                        {panel_.left + 20.0f, panel_.top + 150.0f, panel_.right - 20.0f, panel_.top + 180.0f}, 13.0f,
                        state_.theme.fgTertiary, TextAlign::Center);
         }
         const Rect autoBtn = lyricsPickerAutoRect(panel_);
         r.fillRect(autoBtn, state_.theme.bgRaised, autoBtn.height() * 0.5f);
         r.strokeRect(autoBtn, state_.theme.hairlineDefault, 1.0f, autoBtn.height() * 0.5f);
-        r.drawText(L"Auto match", {autoBtn.left + 4.0f, autoBtn.top + 8.0f, autoBtn.right - 4.0f, autoBtn.bottom - 5.0f},
+        r.drawText(ot::core::trW(L"Auto match"), {autoBtn.left + 4.0f, autoBtn.top + 8.0f, autoBtn.right - 4.0f, autoBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect noneBtn = lyricsPickerNoneRect(panel_);
         r.fillRect(noneBtn, state_.theme.bgRaised, noneBtn.height() * 0.5f);
         r.strokeRect(noneBtn, state_.theme.hairlineDefault, 1.0f, noneBtn.height() * 0.5f);
-        r.drawText(L"No lyrics", {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
+        r.drawText(ot::core::trW(L"No lyrics"), {noneBtn.left + 4.0f, noneBtn.top + 8.0f, noneBtn.right - 4.0f, noneBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect importBtn{noneBtn.right + 8.0f, noneBtn.top, noneBtn.right + 102.0f, noneBtn.bottom};
         r.fillRect(importBtn, state_.theme.bgRaised, importBtn.height() * 0.5f);
         r.strokeRect(importBtn, state_.theme.hairlineDefault, 1.0f, importBtn.height() * 0.5f);
-        r.drawText(L"Import .lrc", {importBtn.left + 4.0f, importBtn.top + 8.0f, importBtn.right - 4.0f, importBtn.bottom - 5.0f},
+        r.drawText(ot::core::trW(L"Import .lrc"), {importBtn.left + 4.0f, importBtn.top + 8.0f, importBtn.right - 4.0f, importBtn.bottom - 5.0f},
                    11.5f, state_.theme.fgSecondary, TextAlign::Center, true);
         const Rect closeBtn = lyricsPickerCloseRect(panel_);
         r.fillRect(closeBtn, state_.theme.accent, closeBtn.height() * 0.5f);
-        r.drawText(L"Close", {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
+        r.drawText(ot::core::trW(L"Close"), {closeBtn.left + 4.0f, closeBtn.top + 8.0f, closeBtn.right - 4.0f, closeBtn.bottom - 5.0f},
                    11.5f, state_.theme.bgBase, TextAlign::Center, true);
     }
 
@@ -1271,21 +1272,21 @@ protected:
 
     void paintPanelContent(ot::gfx::Renderer& r) override {
         syncFromState();
-        r.drawText(L"Add a custom stream", {panel_.left + 24.0f, panel_.top + 20.0f,
+        r.drawText(ot::core::trW(L"Add a custom stream"), {panel_.left + 24.0f, panel_.top + 20.0f,
                    panel_.right - 24.0f, panel_.top + 52.0f}, 21.0f, state_.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"Use a public HTTP or HTTPS radio stream URL.",
+        r.drawText(ot::core::trW(L"Use a public HTTP or HTTPS radio stream URL."),
                    {panel_.left + 24.0f, panel_.top + 54.0f, panel_.right - 24.0f, panel_.top + 74.0f},
                    10.0f, state_.theme.fgSecondary);
         const Rect name = radioCustomNameRect(panel_);
         const Rect url = radioCustomUrlRect(panel_);
-        r.drawText(L"STATION NAME", {name.left, name.top - 18.0f, name.right, name.top - 2.0f},
+        r.drawText(ot::core::trW(L"STATION NAME"), {name.left, name.top - 18.0f, name.right, name.top - 2.0f},
                    8.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
-        r.drawText(L"STREAM URL", {url.left, url.top - 18.0f, url.right, url.top - 2.0f},
+        r.drawText(ot::core::trW(L"STREAM URL"), {url.left, url.top - 18.0f, url.right, url.top - 2.0f},
                    8.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         paintControlSurface(r, state_, radioCustomCancelRect(panel_), 8.0f, false, false, false);
-        paintButtonLabel(r, L"Cancel", radioCustomCancelRect(panel_), 11.0f, state_.theme.fgSecondary, false);
+        paintButtonLabel(r, ot::core::trW(L"Cancel"), radioCustomCancelRect(panel_), 11.0f, state_.theme.fgSecondary, false);
         paintControlSurface(r, state_, radioCustomSaveRect(panel_), 8.0f, false, true, false);
-        paintButtonLabel(r, L"Save Station", radioCustomSaveRect(panel_), 11.0f, state_.theme.onAccent, true);
+        paintButtonLabel(r, ot::core::trW(L"Save Station"), radioCustomSaveRect(panel_), 11.0f, state_.theme.onAccent, true);
     }
 
 private:
@@ -1421,7 +1422,7 @@ public:
         }
         r.drawText(state_.playbackActive
                        ? (state_.nowPlayingTitle.empty() ? L"Unknown track" : state_.nowPlayingTitle)
-                       : L"No track playing",
+                       : ot::core::trW(L"No track playing"),
                    {88.0f, 28.0f, (std::max)(160.0f, w - 586.0f), 54.0f}, 17.0f, state_.theme.fgPrimary,
                    TextAlign::Left, true);
         std::wstring sub = state_.nowPlayingArtist;
@@ -1456,19 +1457,19 @@ public:
 
         const int64_t adjPos = state_.playbackPositionMs - static_cast<int64_t>(state_.lyricsOffsetMs);
         if (!state_.lyricsEnabled) {
-            r.drawText(L"Lyrics are turned off in Settings.", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
+            r.drawText(ot::core::trW(L"Lyrics are turned off in Settings."), {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
                        state_.theme.fgSecondary, TextAlign::Center);
         } else if (state_.lyricsLoading) {
-            r.drawText(L"Searching lyrics providers...", {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
+            r.drawText(ot::core::trW(L"Searching lyrics providers..."), {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 18.0f,
                        state_.theme.fgSecondary, TextAlign::Center);
         } else if (state_.lyricsNoneChosen) {
-            r.drawText(L"Lyrics muted for this track. Use Wrong lyrics? to pick a match.",
+            r.drawText(ot::core::trW(L"Lyrics muted for this track. Use Wrong lyrics? to pick a match."),
                        {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, state_.theme.fgTertiary, TextAlign::Center);
         } else if (state_.activeRichLyrics.instrumental) {
-            r.drawText(L"\u266A   Instrumental   \u266A", {56.0f, h * 0.44f, w - 56.0f, h * 0.56f}, 24.0f,
+            r.drawText(ot::core::trW(L"\u266A   Instrumental   \u266A"), {56.0f, h * 0.44f, w - 56.0f, h * 0.56f}, 24.0f,
                        state_.theme.fgSecondary, TextAlign::Center, true);
         } else if (state_.activeRichLyrics.lines.empty()) {
-            r.drawText(L"No lyrics available yet. Try Wrong lyrics? or Sync Studio.",
+            r.drawText(ot::core::trW(L"No lyrics available yet. Try Wrong lyrics? or Sync Studio."),
                        {56.0f, h * 0.45f, w - 56.0f, h * 0.55f}, 16.0f, state_.theme.fgTertiary, TextAlign::Center);
         } else {
             const int activeIdx = state_.activeRichLyrics.synced
@@ -1502,7 +1503,7 @@ public:
             const Rect factBox{28.0f, h - 156.0f, 28.0f + cardW, h - 72.0f};
             r.fillRect(factBox, state_.theme.bgRaised, radii().surface);
             r.strokeRect(factBox, state_.theme.accent.withAlpha(0.45f), 1.0f, radii().surface);
-            r.drawText(L"ABOUT THE SONG" + (state_.songFactsMeta.empty() ? L"" : L"  \u2022  " + state_.songFactsMeta),
+            r.drawText(ot::core::trW(L"ABOUT THE SONG") + (state_.songFactsMeta.empty() ? L"" : L"  \u2022  " + state_.songFactsMeta),
                        {factBox.left + 12.0f, factBox.top + 6.0f, factBox.right - 12.0f, factBox.top + 22.0f},
                        10.5f, state_.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
             r.drawText(state_.songFactsDescription,
@@ -1692,7 +1693,7 @@ public:
         const Rect p = panelRect();
         r.fillRect(p, state_.theme.bgRaised, radii().dialog);
         r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, radii().dialog);
-        r.drawText(L"Share Lyrics & Track Card (1080px PNG)",
+        r.drawText(ot::core::trW(L"Share Lyrics & Track Card (1080px PNG)"),
                    {p.left + 24.0f, p.top + 18.0f, p.right - 24.0f, p.top + 48.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
 
@@ -1727,7 +1728,7 @@ public:
         r.strokeRect(pv.inset(14.0f), Color::rgb(ink.primaryTextRgb, 0.16f), 1.0f, radii().surface);
         const bool hasTrack = !state_.nowPlayingTitle.empty();
         if (!hasTrack) {
-            r.drawText(L"Play a track to generate a share card.",
+            r.drawText(ot::core::trW(L"Play a track to generate a share card."),
                        {pv.left + 28.0f, pv.top + 80.0f, pv.right - 28.0f, pv.bottom - 56.0f},
                        17.0f, Color::rgb(ink.primaryTextRgb, 0.85f), TextAlign::Center, true, true);
         } else {
@@ -1755,7 +1756,7 @@ public:
                        18.0f, Color::rgb(ink.primaryTextRgb, 1.0f),
                        state_.shareCardCentered ? TextAlign::Center : TextAlign::Left, true, true);
         }
-        r.drawText(L"OMNITUNE  \u2022  1080PX PNG",
+        r.drawText(ot::core::trW(L"OMNITUNE  \u2022  1080PX PNG"),
                    {pv.left + 28.0f, pv.bottom - 34.0f, pv.right - 28.0f, pv.bottom - 14.0f},
                    10.5f, Color::rgb(ink.accentRgb, 1.0f), TextAlign::Left, true, false, TextFont::Monospace);
 
@@ -1843,7 +1844,7 @@ public:
         const Rect p = panelRect();
         r.fillRect(p, state_.theme.bgRaised, radii().dialog);
         r.strokeRect(p, state_.theme.hairlineDefault, 1.0f, radii().dialog);
-        r.drawText(L"Song Recognition (Shazam)",
+        r.drawText(ot::core::trW(L"Song Recognition (Shazam)"),
                    {p.left + 24.0f, p.top + 18.0f, p.right - 24.0f, p.top + 48.0f},
                    18.0f, state_.theme.fgPrimary, TextAlign::Left, true);
 
@@ -1876,7 +1877,7 @@ public:
                        12.5f, state_.theme.fgSecondary, TextAlign::Left, false, true);
         }
 
-        r.drawText(L"RECENT RECOGNITIONS", {p.left + 24.0f, p.top + 210.0f, p.right - 24.0f, p.top + 228.0f},
+        r.drawText(ot::core::trW(L"RECENT RECOGNITIONS"), {p.left + 24.0f, p.top + 210.0f, p.right - 24.0f, p.top + 228.0f},
                    10.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         float y = p.top + 234.0f;
         const std::size_t maxHist = (std::min<std::size_t>)(state_.recognizeHistory.size(), 5);
@@ -1887,7 +1888,7 @@ public:
             y += 28.0f;
         }
         if (state_.recognizeHistory.empty()) {
-            r.drawText(L"No recognized tracks yet.", {p.left + 24.0f, y, p.right - 24.0f, y + 24.0f},
+            r.drawText(ot::core::trW(L"No recognized tracks yet."), {p.left + 24.0f, y, p.right - 24.0f, y + 24.0f},
                        12.0f, state_.theme.fgTertiary, TextAlign::Left);
         }
         drawBtn(closeBtn_->rect(), L"Close", false);
@@ -2029,13 +2030,13 @@ public:
         const Rect lyrBtn = lyricsBtn_->rect();
         c.fillPill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.18f) : pillIdleBg);
         c.strokePill(lyrBtn, state_.visualizerLyrics ? brass.withAlpha(0.65f) : pillIdleStroke, 1.0f);
-        r.drawText(L"Lyrics", pillTextRect(lyrBtn, 12.0f), 12.0f, state_.visualizerLyrics ? brass : t.fgSecondary,
+        r.drawText(ot::core::trW(L"Lyrics"), pillTextRect(lyrBtn, 12.0f), 12.0f, state_.visualizerLyrics ? brass : t.fgSecondary,
                    gfx::TextAlign::Center, state_.visualizerLyrics);
 
         const Rect clsBtn = closeBtn_->rect();
         c.fillPill(clsBtn, pillIdleBg);
         c.strokePill(clsBtn, pillIdleStroke, 1.0f);
-        r.drawText(L"Close (Esc)", pillTextRect(clsBtn, 11.5f), 11.5f, t.fgPrimary, gfx::TextAlign::Center, false);
+        r.drawText(ot::core::trW(L"Close (Esc)"), pillTextRect(clsBtn, 11.5f), 11.5f, t.fgPrimary, gfx::TextAlign::Center, false);
 
         // Optional sung lyric line above bottom-left track readout.
         if (state_.visualizerLyrics && state_.lyricsEnabled && state_.activeRichLyrics.synced &&
@@ -2068,7 +2069,7 @@ public:
                 0.0f, 1.0f);
             c.fillRect({barLeft, barY - 1.5f, barLeft + (barRight - barLeft) * ratio, barY + 1.5f}, brass, 1.5f);
         }
-        const std::wstring hint = L"1–4 modes  ·  M cycle  ·  L lyrics  ·  V / Esc close";
+        const std::wstring hint = ot::core::trW(L"1–4 modes  ·  M cycle  ·  L lyrics  ·  V / Esc close");
         r.drawText(hint, {w * 0.55f, h - 62.0f, w - 48.0f, h - 42.0f}, 11.0f, t.fgTertiary,
                    gfx::TextAlign::Right, false);
 
@@ -2339,14 +2340,14 @@ public:
 
 protected:
     void paintPanelContent(ot::gfx::Renderer& r) override {
-        r.drawText(L"Rename queue", {panel_.left + 24.0f, panel_.top + 20.0f, panel_.right - 24.0f, panel_.top + 50.0f},
+        r.drawText(ot::core::trW(L"Rename queue"), {panel_.left + 24.0f, panel_.top + 20.0f, panel_.right - 24.0f, panel_.top + 50.0f},
                    20.0f, state_.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(L"QUEUE NAME", {panel_.left + 24.0f, panel_.top + 68.0f, panel_.right - 24.0f, panel_.top + 84.0f},
+        r.drawText(ot::core::trW(L"QUEUE NAME"), {panel_.left + 24.0f, panel_.top + 68.0f, panel_.right - 24.0f, panel_.top + 84.0f},
                    8.5f, state_.theme.fgTertiary, TextAlign::Left, true, false, TextFont::Monospace);
         paintControlSurface(r, state_, cancelBtn_->rect(), 8.0f, false, false, false);
-        paintButtonLabel(r, L"Cancel", cancelBtn_->rect(), 11.0f, state_.theme.fgSecondary, false);
+        paintButtonLabel(r, ot::core::trW(L"Cancel"), cancelBtn_->rect(), 11.0f, state_.theme.fgSecondary, false);
         paintControlSurface(r, state_, saveBtn_->rect(), 8.0f, false, true, false);
-        paintButtonLabel(r, L"Rename", saveBtn_->rect(), 11.0f, state_.theme.onAccent, true);
+        paintButtonLabel(r, ot::core::trW(L"Rename"), saveBtn_->rect(), 11.0f, state_.theme.onAccent, true);
     }
 
 private:
@@ -2393,7 +2394,7 @@ protected:
     void onClosing() override { state_.uninstallConfirmOpen = false; }
 
     void paintPanelContent(ot::gfx::Renderer& r) override {
-        r.drawText(L"Uninstall OmniTune?", {panel_.left + 24.0f, panel_.top + 20.0f, panel_.right - 24.0f, panel_.top + 50.0f},
+        r.drawText(ot::core::trW(L"Uninstall OmniTune?"), {panel_.left + 24.0f, panel_.top + 20.0f, panel_.right - 24.0f, panel_.top + 50.0f},
                    20.0f, state_.theme.fgPrimary, TextAlign::Left, true);
         const std::wstring body = state_.uninstallCommandText.empty()
             ? L"No registered uninstaller was found (portable build). Open Windows Installed Apps or delete this folder manually."
@@ -2401,9 +2402,9 @@ protected:
         r.drawText(body, {panel_.left + 24.0f, panel_.top + 62.0f, panel_.right - 24.0f, panel_.bottom - 70.0f},
                    12.0f, state_.theme.fgSecondary, TextAlign::Left, false, true);
         paintControlSurface(r, state_, cancelBtn_->rect(), 8.0f, false, false, false);
-        paintButtonLabel(r, L"Cancel", cancelBtn_->rect(), 11.0f, state_.theme.fgSecondary, false);
+        paintButtonLabel(r, ot::core::trW(L"Cancel"), cancelBtn_->rect(), 11.0f, state_.theme.fgSecondary, false);
         paintControlSurface(r, state_, confirmBtn_->rect(), 8.0f, false, true, false);
-        paintButtonLabel(r, state_.uninstallCommandText.empty() ? L"Open Apps" : L"Uninstall",
+        paintButtonLabel(r, state_.uninstallCommandText.empty() ? ot::core::trW(L"Open Apps") : ot::core::trW(L"Uninstall"),
                          confirmBtn_->rect(), 11.0f, state_.theme.onAccent, true);
     }
 

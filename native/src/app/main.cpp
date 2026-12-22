@@ -1824,11 +1824,11 @@ void loadLyricsForTrack(ot::ui::ShellState& state, const std::string& trackPath)
     if (state.lyricsDirty && !state.lyricsPath.empty()) {
         if (ot::lyrics::writeLrcFile(fs::path(state.lyricsPath), state.lyricsDocument,
                                      state.lyricsEditor.lines())) {
-            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Lyrics saved to the previous track's sidecar.",
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Lyrics saved to the previous track's sidecar."),
                               ot::core::nowUnixMs());
         } else {
             ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                              L"Could not save the previous track's edited lyrics.", ot::core::nowUnixMs());
+                              ot::core::trW(L"Could not save the previous track's edited lyrics."), ot::core::nowUnixMs());
         }
     }
     state.lyricsDocument = {};
@@ -2738,11 +2738,11 @@ int runApp(const LaunchOptions& options) {
     state.aiFilter = (savedAiFilter == "mark" || savedAiFilter == "hide") ? savedAiFilter : "off";
     state.nowUnixSeconds = ot::core::nowUnixSeconds();
     if (options.updated)
-        ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"OmniTune was updated successfully.",
+        ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"OmniTune was updated successfully."),
                           state.nowUnixSeconds * 1000, 7000);
     if (options.installed)
         ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                          L"OmniTune installed. Open from the Start menu anytime.",
+                          ot::core::trW(L"OmniTune installed. Open from the Start menu anytime."),
                           state.nowUnixSeconds * 1000, 7000);
     if (const auto hidden = settings.raw().find("supportCardHiddenAt");
         hidden != settings.raw().end() && hidden->is_number_integer()) {
@@ -3218,7 +3218,7 @@ int runApp(const LaunchOptions& options) {
     ot::core::QueueStore queueStore;
     if (!queueStore.load(appPaths.queues)) {
         ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                          L"Saved queue file was damaged — backed it up and started a fresh queue.",
+                          ot::core::trW(L"Saved queue file was damaged — backed it up and started a fresh queue."),
                           ot::core::nowUnixMs());
     }
     syncQueueUi(state, queueStore);
@@ -3227,7 +3227,7 @@ int runApp(const LaunchOptions& options) {
     if (!state.playlistStoreReady) {
         state.playlistStoreReady = localPlaylists.ready();
         ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                          L"Local playlists file was damaged — backed it up and recovered an empty list.",
+                          ot::core::trW(L"Local playlists file was damaged — backed it up and recovered an empty list."),
                           ot::core::nowUnixMs());
     }
     ot::core::audiobook::AudiobookStore audiobookStore;
@@ -3708,7 +3708,7 @@ int runApp(const LaunchOptions& options) {
     if (state.route == ot::ui::Route::YearReview) buildYearReview();
     if (!options.openCard.empty()) ot::ui::scrollSettingsToCard(state, options.openCard);
 
-    loadI18n(ot::core::I18n::get(), assetsOverride, options.languageCode);
+    loadI18n(ot::core::I18n::get(), assetsOverride, options.languageCode.empty() ? state.languageCode : options.languageCode);
 
     if (options.screenshot.empty() && !options.perf) {
         ot::winshell::setProcessAppId();
@@ -5756,8 +5756,8 @@ int runApp(const LaunchOptions& options) {
             }
             ot::ui::pushToast(state, ot::ui::ToastKind::Error,
                               count <= kMaxAutoErrorSkips
-                                  ? L"No playable track found in queue."
-                                  : L"Playback stopped after repeated track errors.",
+                                  ? ot::core::trW(L"No playable track found in queue.")
+                                  : ot::core::trW(L"Playback stopped after repeated track errors."),
                               ot::core::nowUnixMs());
             return;
         }
@@ -5795,7 +5795,7 @@ int runApp(const LaunchOptions& options) {
                 state.sleepTimerLabel.clear();
                 playback->setFadeOutGain(1.0f);
                 playback->pause();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer: stopped at end of track.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Sleep timer: stopped at end of track."),
                                   ot::core::nowUnixMs());
                 return true;
             }
@@ -5815,7 +5815,7 @@ int runApp(const LaunchOptions& options) {
                                     " streak=" + std::to_string(playbackFailStreak) + " err=" + snap.error);
             if (snap.errorKind == ot::audio::EngineErrorKind::Device) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                                  snap.error.empty() ? L"Audio output device unavailable."
+                                  snap.error.empty() ? ot::core::trW(L"Audio output device unavailable.")
                                                      : ot::core::toWide(snap.error),
                                   ot::core::nowUnixMs());
                 return true;
@@ -5996,7 +5996,7 @@ int runApp(const LaunchOptions& options) {
                 syncShellIntegrations(true);
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                  L"Blend mix loaded into Queue (" + std::to_wstring(q.items.size()) +
+                                  ot::core::trW(L"Blend mix loaded into Queue (") + std::to_wstring(q.items.size()) +
                                       L" tracks).",
                                   ot::core::nowUnixMs());
             }
@@ -6650,7 +6650,7 @@ int runApp(const LaunchOptions& options) {
             }
             if (!miniPlayerWindow->create(L"OmniTune Mini Player", miniSize.widthDip, miniSize.heightDip, miniOptions)) {
                 miniPlayerWindow->closeNow();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Mini player could not be opened.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Mini player could not be opened."),
                                   ot::core::nowUnixMs());
                 return;
             }
@@ -7064,7 +7064,7 @@ int runApp(const LaunchOptions& options) {
             state.compactLists = !state.compactLists;
             state.requestBehaviorSettingsChange = true;
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              state.compactLists ? L"Compact track lists enabled." : L"Comfortable track lists enabled.",
+                              state.compactLists ? ot::core::trW(L"Compact track lists enabled.") : ot::core::trW(L"Comfortable track lists enabled."),
                               ot::core::nowUnixMs());
             return true;
         });
@@ -7094,8 +7094,8 @@ int runApp(const LaunchOptions& options) {
             state.requestBehaviorSettingsChange = true;
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                               state.smartShuffle
-                                  ? L"Smart shuffle active — interleaving TasteModel picks."
-                                  : L"Smart shuffle disabled.",
+                                  ? ot::core::trW(L"Smart shuffle active — interleaving TasteModel picks.")
+                                  : ot::core::trW(L"Smart shuffle disabled."),
                               ot::core::nowUnixMs());
             return true;
         });
@@ -7104,7 +7104,7 @@ int runApp(const LaunchOptions& options) {
                 playback->stopPreview();
                 state.previewActive = false;
                 state.previewTrackId.clear();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Preview stopped.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Preview stopped."), ot::core::nowUnixMs());
                 return true;
             }
             if (!state.currentTrackPath.empty()) {
@@ -7114,7 +7114,7 @@ int runApp(const LaunchOptions& options) {
                 if (playback && playback->startPreviewFile(p, state.currentTrackId, startMs, 1.0f, &err)) {
                     state.previewActive = true;
                     state.previewTrackId = state.currentTrackId;
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Previewing 20s (press P to stop).", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Previewing 20s (press P to stop)."), ot::core::nowUnixMs());
                     return true;
                 }
             }
@@ -7135,12 +7135,12 @@ int runApp(const LaunchOptions& options) {
                 if (playback->startPreviewOnline(std::move(req), startMs, 1.0f, &err)) {
                     state.previewActive = true;
                     state.previewTrackId = state.currentTrackId;
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Buffering 20s preview…", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Buffering 20s preview…"), ot::core::nowUnixMs());
                     return true;
                 }
             }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Select a track to preview 20s.", ot::core::nowUnixMs());
+                              ot::core::trW(L"Select a track to preview 20s."), ot::core::nowUnixMs());
             return true;
         });
         commands::setHandler("recognize-song", [&] {
@@ -7570,7 +7570,7 @@ int runApp(const LaunchOptions& options) {
                 state.proxyPasswordSaved = true;
                 state.proxyPassword.clear();
             } else if (showErrorToast) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not save proxy password.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Could not save proxy password."),
                                   ot::core::nowUnixMs());
             }
         }
@@ -8038,7 +8038,7 @@ int runApp(const LaunchOptions& options) {
                 state.stationMixCarouselPage = 0;
                 loadStationMixes(stationMixStorePath(), state);
                 state.spotifyLoginError.clear();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Spotify account connected",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Spotify account connected"),
                                   ot::core::nowUnixMs());
                 settings.set("activeSpotifyAccountId", completion->account->accountId);
             } else {
@@ -8513,7 +8513,7 @@ int runApp(const LaunchOptions& options) {
                                        reinterpret_cast<LPARAM>(completion.get())))
                         completion.release();
                 }).detach();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing dropped files\u2026",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Importing dropped files\u2026"),
                                   ot::core::nowUnixMs());
             }
             return true;
@@ -8822,11 +8822,11 @@ int runApp(const LaunchOptions& options) {
                 using Kind = ot::core::AiFetchResult::Kind;
                 if (completion->result.kind == Kind::Updated) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                      L"AI blocklist updated (" +
+                                      ot::core::trW(L"AI blocklist updated (") +
                                           std::to_wstring(completion->result.meta.entries) + L" artists).",
                                       ot::core::nowUnixMs());
                 } else if (completion->result.kind == Kind::Unchanged) {
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"AI artist blocklist is already up to date.",
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"AI artist blocklist is already up to date."),
                                       ot::core::nowUnixMs());
                 } else {
                     const std::wstring reason = completion->result.meta.error.empty()
@@ -9168,7 +9168,7 @@ int runApp(const LaunchOptions& options) {
                 if (!state.playbackActive && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
                     playQueueOrderSlot(firstAddedOrder, true);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  L"Added '" + completion->title + L"' (" +
+                                  ot::core::trW(L"Added '") + completion->title + L"' (" +
                                       std::to_wstring(completion->tracks.size()) + L" tracks) to queue.",
                                   ot::core::nowUnixMs());
             } else if (completion && !completion->error.empty()) {
@@ -9326,7 +9326,7 @@ int runApp(const LaunchOptions& options) {
                 } else if (netState == 1 && state.offlineBannerActive) {
                     state.offlineBannerActive = false;
                     state.offlineBannerMessage.clear();
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Back online.", nowMs);
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Back online."), nowMs);
                     if (wave2dStoresLoaded && !ot::core::privsession::active() &&
                         (state.lastfmEnabled || state.listenBrainzEnabled) && scrobbler->queuedCount() > 0) {
                         std::thread([scrobbler, wave4Async] {
@@ -9504,7 +9504,7 @@ int runApp(const LaunchOptions& options) {
                         state.sleepTimerActive = false;
                         state.sleepTimerEndOfTrack = false;
                         state.sleepTimerLabel.clear();
-                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer: playback paused.", nowMs);
+                        ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Sleep timer: playback paused."), nowMs);
                         changed = true;
                     } else {
                         const std::wstring lbl = sleepTimer.shortLabel(nowMs);
@@ -9573,7 +9573,7 @@ int runApp(const LaunchOptions& options) {
                 state.privateSessionActive = false;
                 state.privateSessionLabel.clear();
                 settings.set("privateSessionUntil", 0);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Private session expired.", nowMs);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Private session expired."), nowMs);
                 changed = true;
             }
             if (ot::app::qa::fixtureRoot().empty()) changed = pollRadioPlaybackStart() || changed;
@@ -10001,13 +10001,13 @@ int runApp(const LaunchOptions& options) {
             state.requestToggleLike = false;
             state.requestLikeFromPlayerBar = false;
             if (!playback || !state.playbackActive) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"There is no active track to like.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"There is no active track to like."),
                                   ot::core::nowUnixMs());
             } else if (state.playbackIsRadio) {
                 state.requestToggleCurrentRadioFavorite = true;
             } else if (!likedTracks.ready()) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                                  L"Liked Songs could not be read, so it was left unchanged.", ot::core::nowUnixMs());
+                                  ot::core::trW(L"Liked Songs could not be read, so it was left unchanged."), ot::core::nowUnixMs());
             } else {
                 const auto snapshot = playback->snapshot();
                 ot::core::LikedTrack track;
@@ -10019,7 +10019,7 @@ int runApp(const LaunchOptions& options) {
                 const bool liked = likedTracks.toggle(track);
                 if (!likedTracks.save(appPaths.likedTracks)) {
                     likedTracks.toggle(track);  // restore memory to the last persisted state
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Liked Songs could not be saved.",
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Liked Songs could not be saved."),
                                       ot::core::nowUnixMs());
                 } else {
                     state.currentTrackLiked = liked;
@@ -10037,7 +10037,7 @@ int runApp(const LaunchOptions& options) {
                     state.heartPopInPlayerBar = fromPlayerBar;
                     ot::ui::triggerHeartPop(liked, fromPlayerBar);
                     ot::ui::pushToast(state, liked ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Info,
-                                      liked ? L"Added to Liked Songs" : L"Removed from Liked Songs",
+                                      liked ? ot::core::trW(L"Added to Liked Songs") : ot::core::trW(L"Removed from Liked Songs"),
                                       ot::core::nowUnixMs());
                 }
             }
@@ -10047,7 +10047,7 @@ int runApp(const LaunchOptions& options) {
             state.requestToggleCurrentRadioFavorite = false;
             constexpr std::string_view radioPrefix = "radio:";
             if (!state.currentTrackId.starts_with(radioPrefix)) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"No radio station is active.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"No radio station is active."),
                                   ot::core::nowUnixMs());
             } else {
                 const std::string stationId = state.currentTrackId.substr(radioPrefix.size());
@@ -10607,7 +10607,7 @@ int runApp(const LaunchOptions& options) {
                 startHomeShelvesFetch();
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                                   next == "mb" ? L"Catalog switched to MusicBrainz"
-                                               : L"Catalog switched to YouTube Music",
+                                               : ot::core::trW(L"Catalog switched to YouTube Music"),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -11246,13 +11246,13 @@ int runApp(const LaunchOptions& options) {
                 state.sleepTimerActive = false;
                 state.sleepTimerEndOfTrack = false;
                 state.sleepTimerLabel.clear();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer cancelled.", nowMs);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Sleep timer cancelled."), nowMs);
             } else if (reqMin < 0) {
                 sleepTimer.setEndOfTrack();
                 state.sleepTimerActive = true;
                 state.sleepTimerEndOfTrack = true;
                 state.sleepTimerLabel = L"End";
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Sleep timer: stops at end of track.", nowMs);
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Sleep timer: stops at end of track."), nowMs);
             } else {
                 sleepTimer.setMinutes(reqMin, nowMs);
                 state.sleepTimerActive = true;
@@ -11350,14 +11350,14 @@ int runApp(const LaunchOptions& options) {
             settings.set("accentMode", state.accentMode);
             settings.set("fixedAccent", state.fixedAccent);
             applyTheme();
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Accent color saved.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Accent color saved."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestAccentCancel) {
             state.requestAccentCancel = false;
             state.fixedAccent = settings.text("fixedAccent");
             applyTheme();
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Accent color reverted.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Accent color reverted."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestBpmSettingsChange) {
@@ -11379,7 +11379,7 @@ int runApp(const LaunchOptions& options) {
             const uint64_t freed = ot::core::clearDirectoryContents(appPaths.imageCache);
             state.imageCacheSizeText = L"0 MB";
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Image cache cleared (" + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::trW(L"Image cache cleared (") + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -11388,7 +11388,7 @@ int runApp(const LaunchOptions& options) {
             const uint64_t freed = ot::core::clearDirectoryContents(appPaths.ytmusicCache);
             state.catalogCacheSizeText = L"0 MB";
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Catalog cache cleared (" + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::trW(L"Catalog cache cleared (") + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -11397,7 +11397,7 @@ int runApp(const LaunchOptions& options) {
             const uint64_t freed = ot::core::clearDirectoryContents(appPaths.audioCache);
             state.audioCacheSizeText = L"0 MB";
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Song audio cache cleared (" + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
+                              ot::core::trW(L"Song audio cache cleared (") + std::to_wstring(freed / (1024 * 1024)) + L" MB freed).",
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -11421,7 +11421,7 @@ int runApp(const LaunchOptions& options) {
             const std::size_t snzCount = state.snoozedTrackIds.size();
             state.blocklistSnoozeSummary = L"Blocked songs/artists: " + std::to_wstring(blkCount) +
                                            L" · Snoozed (30d): " + std::to_wstring(snzCount);
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Cleared local blocklist and 30-day snoozes.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Cleared local blocklist and 30-day snoozes."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestOpenReleaseNotes) {
@@ -11470,7 +11470,7 @@ int runApp(const LaunchOptions& options) {
                     ::PostMessageW(window.hwnd(), WM_CLOSE, 0, 0);
                 } else {
                     ot::core::Log::warn("Uninstall", "CreateProcessW failed, GetLastError=" + std::to_string(::GetLastError()));
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not launch the OmniTune uninstaller.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Could not launch the OmniTune uninstaller."), ot::core::nowUnixMs());
                 }
             } else {
                 ::ShellExecuteW(window.hwnd(), L"open", L"ms-settings:appsfeatures", nullptr, nullptr, SW_SHOWNORMAL);
@@ -11642,9 +11642,9 @@ int runApp(const LaunchOptions& options) {
                     state.activeRichLyrics = ot::lyrics::fromSyncLines(doc->lines, "local");
                     state.lyricsOffsetMs = static_cast<int>(doc->offsetMs);
                     state.lyricsNoneChosen = false;
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Imported .lrc lyrics.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Imported .lrc lyrics."), ot::core::nowUnixMs());
                 } else {
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not parse selected .lrc file.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Could not parse selected .lrc file."), ot::core::nowUnixMs());
                 }
             }
             handled = true;
@@ -11652,7 +11652,7 @@ int runApp(const LaunchOptions& options) {
         if (state.requestLrclibPublish) {
             state.requestLrclibPublish = false;
             if (state.nowPlayingTitle.empty() || state.activeRichLyrics.lines.empty()) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Play a track with lyrics before publishing to LRCLIB.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Play a track with lyrics before publishing to LRCLIB."), ot::core::nowUnixMs());
             } else {
                 ot::core::LrclibPublishRequest pubReq{};
                 pubReq.trackName = ot::core::toUtf8(state.nowPlayingTitle);
@@ -11670,7 +11670,7 @@ int runApp(const LaunchOptions& options) {
                 }
                 pubReq.plainLyrics = std::move(plain);
                 pubReq.syncedLyrics = std::move(synced);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Solving LRCLIB proof-of-work and publishing…", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Solving LRCLIB proof-of-work and publishing…"), ot::core::nowUnixMs());
                 std::thread([pubReq = std::move(pubReq), wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     std::wstring msg;
@@ -11865,7 +11865,7 @@ int runApp(const LaunchOptions& options) {
             state.requestRemoteRotateSecret = false;
             if (remoteController) {
                 remoteController->rotateSecret(state);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"New pairing code generated.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"New pairing code generated."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -11874,7 +11874,7 @@ int runApp(const LaunchOptions& options) {
             const std::string rid = std::move(state.requestRemoteRevokeDeviceId);
             state.requestRemoteRevokeDeviceId.clear();
             if (remoteController && remoteController->revokeDevice(state, rid)) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Paired phone disconnected.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Paired phone disconnected."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -11981,8 +11981,8 @@ int runApp(const LaunchOptions& options) {
             snoozeStore.save();
             syncSnoozeUi(state, snoozeStore);
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              doSnooze ? L"Snoozed selected tracks for 30 days."
-                                       : L"Unsnoozed selected tracks.",
+                              doSnooze ? ot::core::trW(L"Snoozed selected tracks for 30 days.")
+                                       : ot::core::trW(L"Unsnoozed selected tracks."),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -12008,7 +12008,7 @@ int runApp(const LaunchOptions& options) {
                 syncQueueUi(state, queueStore);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Moved upcoming tracks to " + ot::core::toWide(nextName) + L".", ot::core::nowUnixMs());
             } else {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"No upcoming tracks to move.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"No upcoming tracks to move."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -12036,7 +12036,7 @@ int runApp(const LaunchOptions& options) {
             if (queueStore.deleteQueue(delIdx)) {
                 queueStore.save(appPaths.queues);
                 syncQueueUi(state, queueStore);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Deleted queue.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Deleted queue."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -12048,10 +12048,10 @@ int runApp(const LaunchOptions& options) {
                 ? ot::core::toUtf8(state.lastfmApiKeyInput)
                 : settings.text("lastfmApiKey");
             if (user.empty() || apiKey.empty()) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a Last.fm username and configure your Last.fm API key first.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Enter a Last.fm username and configure your Last.fm API key first."), ot::core::nowUnixMs());
             } else {
                 saveScrobbleSecrets();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing Last.fm listening history…", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Importing Last.fm listening history…"), ot::core::nowUnixMs());
                 std::thread([user, apiKey, wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     ot::core::HistoryStore temp;
@@ -12076,9 +12076,9 @@ int runApp(const LaunchOptions& options) {
             const std::string user = ot::core::toUtf8(state.scrobbleApiUsernameInput);
             const std::string token = ot::core::toUtf8(state.listenBrainzTokenInput);
             if (user.empty()) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Enter a ListenBrainz username first.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Enter a ListenBrainz username first."), ot::core::nowUnixMs());
             } else {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Importing ListenBrainz listening history…", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Importing ListenBrainz listening history…"), ot::core::nowUnixMs());
                 std::thread([user, token, wave4Async]() {
                     if (wave4Async->shuttingDown.load(std::memory_order_acquire)) return;
                     ot::core::HistoryStore temp;
@@ -12161,7 +12161,7 @@ int runApp(const LaunchOptions& options) {
             const int qIdx = state.requestPlayQueueIndex;
             state.requestPlayQueueIndex = -1;
             if (!playQueueOrderSlot(qIdx, true)) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Track could not be started.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Track could not be started."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -12212,7 +12212,7 @@ int runApp(const LaunchOptions& options) {
                 if (!state.playbackActive && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
                     playQueueOrderSlot(firstAddedOrder, true);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  L"Added '" + state.albumName + L"' (" +
+                                  ot::core::trW(L"Added '") + state.albumName + L"' (" +
                                       std::to_wstring(state.albumTracks.size()) + L" tracks) to queue.",
                                   ot::core::nowUnixMs());
             }
@@ -12244,7 +12244,7 @@ int runApp(const LaunchOptions& options) {
                 syncQueueUi(state, queueStore);
                 state.queueDrawerOpen = true;
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  L"Added '" + state.albumTracks[static_cast<std::size_t>(index)].title +
+                                  ot::core::trW(L"Added '") + state.albumTracks[static_cast<std::size_t>(index)].title +
                                       L"' to queue.",
                                   ot::core::nowUnixMs());
             }
@@ -12398,7 +12398,7 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
                                   L"Queued " + std::to_wstring(added) + L" top tracks.", ot::core::nowUnixMs());
             } else {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"No playable top tracks were returned.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"No playable top tracks were returned."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -12437,10 +12437,10 @@ int runApp(const LaunchOptions& options) {
             if (ot::core::Secret::remove(appPaths.proxySecrets)) {
                 state.proxyPasswordSaved = false;
                 ot::core::HttpClient::get().rebuild();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Saved proxy password cleared.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Saved proxy password cleared."),
                                   ot::core::nowUnixMs());
             } else {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not clear saved proxy password.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Could not clear saved proxy password."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -12682,7 +12682,7 @@ int runApp(const LaunchOptions& options) {
             if (audiobookStore.find(currentAudiobookDetail->id)) {
                 audiobookStore.removeSaved(currentAudiobookDetail->id);
                 state.audiobookDetailSaved = false;
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed from Your Books.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Removed from Your Books."), ot::core::nowUnixMs());
             } else {
                 ot::core::audiobook::SavedBook sb;
                 sb.summary = *currentAudiobookDetail;
@@ -12690,7 +12690,7 @@ int runApp(const LaunchOptions& options) {
                 sb.lastPlayedUnix = ot::core::nowUnixSeconds();
                 audiobookStore.upsertSaved(std::move(sb));
                 state.audiobookDetailSaved = true;
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Saved to Your Books.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Saved to Your Books."), ot::core::nowUnixMs());
             }
             audiobookStore.save(appPaths.base / L"audiobooks.json");
             refreshAudiobookSavedUi(state, audiobookStore);
@@ -12980,7 +12980,7 @@ int runApp(const LaunchOptions& options) {
                 }
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                                  L"Invalid YouTube video ID.", ot::core::nowUnixMs());
+                                  ot::core::trW(L"Invalid YouTube video ID."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -12990,7 +12990,7 @@ int runApp(const LaunchOptions& options) {
                 streamResolver->unpinMatch(state.matchPickerTrackId);
                 state.matchPickerCurrentVideoId.clear();
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                  L"Cleared pinned YouTube match; reset to auto-match.", ot::core::nowUnixMs());
+                                  ot::core::trW(L"Cleared pinned YouTube match; reset to auto-match."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -13102,10 +13102,10 @@ int runApp(const LaunchOptions& options) {
                 state.sessionExpiredBanner = false;
                 state.offlineBannerMessage.clear();
                 state.requestSearchRefresh = !state.query.empty();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Connection restored.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Connection restored."), ot::core::nowUnixMs());
             } else {
                 state.offlineBannerActive = true;
-                ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Still offline — check your network connection.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Still offline — check your network connection."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -13117,12 +13117,12 @@ int runApp(const LaunchOptions& options) {
             state.requestHoldPreviewCard = false;
             state.requestHoldPreviewArtist.clear();
             if (state.previewMode == "off") {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Track previews are turned off in Settings.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Track previews are turned off in Settings."), ot::core::nowUnixMs());
             } else if (playback && playback->previewActive() && state.previewTrackId == previewId) {
                 playback->stopPreview();
                 state.previewActive = false;
                 state.previewTrackId.clear();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Preview stopped.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Preview stopped."), ot::core::nowUnixMs());
             } else {
                 fs::path localPreview;
                 int64_t durationHint = state.playbackDurationMs;
@@ -13189,7 +13189,7 @@ int runApp(const LaunchOptions& options) {
         if (state.requestJamGuestMatchOverride) {
             state.requestJamGuestMatchOverride = false;
             state.requestOpenMatchPicker = true;
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Choose an alternate YouTube match for this Jam track.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Choose an alternate YouTube match for this Jam track."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestPlayArtistRelease) {
@@ -13200,7 +13200,7 @@ int runApp(const LaunchOptions& options) {
                 state.pendingAutoPlayAlbumId = state.requestPlayArtistReleaseId;
                 state.albumLoading = true;
                 state.route = ot::ui::Route::Album;
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Opening latest release…", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Opening latest release…"), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -13220,8 +13220,8 @@ int runApp(const LaunchOptions& options) {
             }
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                               state.privateSessionActive
-                                  ? L"Private session started — history, scrobbling & Discord paused."
-                                  : L"Private session ended.",
+                                  ? ot::core::trW(L"Private session started — history, scrobbling & Discord paused.")
+                                  : ot::core::trW(L"Private session ended."),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -13235,7 +13235,7 @@ int runApp(const LaunchOptions& options) {
                 queueStore.moveOrderItem(fromIdx, topIdx);
                 queueStore.save(appPaths.queues);
                 syncQueueUi(state, queueStore);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Moved to top of queue.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Moved to top of queue."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -13275,7 +13275,7 @@ int runApp(const LaunchOptions& options) {
                 }
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                  L"Select a track to preview 20s.", ot::core::nowUnixMs());
+                                  ot::core::trW(L"Select a track to preview 20s."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -13318,7 +13318,7 @@ int runApp(const LaunchOptions& options) {
                         queueStore.enqueue(makeQi(t.id, t.title, t.artist, t.album, t.localPath, t.cover, t.durationMs));
                     queueStore.save(appPaths.queues);
                     syncQueueUi(state, queueStore);
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Added playlist to queue.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Added playlist to queue."), ot::core::nowUnixMs());
                 } else if (act == "rename" || act == "edit") {
                     state.route = ot::ui::Route::Playlists;
                     state.playlistNameFocused = (act == "rename");
@@ -13329,7 +13329,7 @@ int runApp(const LaunchOptions& options) {
                     state.requestDownloadPlaylistAll = true;
                 } else if (act == "copy-link") {
                     ot::ui::clipboard::setText(window.hwnd(), L"omnitune://playlist/" + ot::core::toWide(pid));
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Playlist link copied.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Playlist link copied."), ot::core::nowUnixMs());
                 } else if (act == "delete") {
                     ot::ui::Dialog::confirm(&uiWindow, L"Delete playlist",
                         L"Delete \"" + it->name + L"\"? This cannot be undone.", L"Delete",
@@ -13342,7 +13342,7 @@ int runApp(const LaunchOptions& options) {
                                 state.localPlaylists.end());
                             if (state.selectedPlaylistId == pid) state.selectedPlaylistId.clear();
                             if (state.route == ot::ui::Route::Playlists) state.route = ot::ui::Route::Library;
-                            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Playlist deleted.", ot::core::nowUnixMs());
+                            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Playlist deleted."), ot::core::nowUnixMs());
                         }, true);
                 }
             }
@@ -13382,7 +13382,7 @@ int runApp(const LaunchOptions& options) {
                 queueStore.enqueue(std::move(qi));
                 queueStore.save(appPaths.queues);
                 syncQueueUi(state, queueStore);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Added to queue.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Added to queue."), ot::core::nowUnixMs());
             } else if (act == "preview") {
                 state.requestMenuTrack = {state.requestCardId, state.requestCardLocalPath, state.requestCardTitle,
                                           state.requestCardSubtitle, L"", state.requestCardDurationMs,
@@ -13418,7 +13418,7 @@ int runApp(const LaunchOptions& options) {
                                              ? L"https://music.youtube.com/watch?v=" + ot::core::toWide(state.requestCardId.substr(3))
                                              : L"omnitune://" + ot::core::toWide(state.requestCardKind) + L"/" + ot::core::toWide(state.requestCardId);
                 ot::ui::clipboard::setText(window.hwnd(), url);
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Link copied.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Link copied."), ot::core::nowUnixMs());
             } else if (act == "block-artist") {
                 blacklistStore.blockArtist({state.requestCardId, ot::core::toUtf8(state.requestCardTitle), {}, 0, 0});
                 blacklistStore.save(blacklistPath);
@@ -13501,7 +13501,7 @@ int runApp(const LaunchOptions& options) {
                 if (auto pid = localPlaylists.create(name, items)) {
                     localPlaylists.save();
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                      L"Saved Daylist as playlist.", ot::core::nowUnixMs());
+                                      ot::core::trW(L"Saved Daylist as playlist."), ot::core::nowUnixMs());
                 }
             }
             handled = true;
@@ -14101,9 +14101,11 @@ int runApp(const LaunchOptions& options) {
         if (state.requestLanguageChange) {
             state.requestLanguageChange = false;
             settings.set("language", state.languageCode);
-            state.languageRestartRequired = true;
+            settings.markDirty();
+            loadI18n(ot::core::I18n::get(), assetsOverride, state.languageCode);
+            state.languageRestartRequired = false;
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Language preference saved — restart OmniTune to apply everywhere.",
+                              ot::core::trW(L"Language updated."),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -14193,7 +14195,7 @@ int runApp(const LaunchOptions& options) {
             state.blendPrivacyPreviewOpen = false;
             state.requestBlendCreate = true;
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                              L"Consent confirmed — creating Blend invite…",
+                              ot::core::trW(L"Consent confirmed — creating Blend invite…"),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -14203,8 +14205,8 @@ int runApp(const LaunchOptions& options) {
             if (remoteController) remoteController->publishPlayback(state, queueStore);
             ot::ui::pushToast(state, ot::ui::ToastKind::Info,
                               state.remoteWebPlayerEnabled
-                                  ? L"Play in this browser mode enabled for paired Phone Remote."
-                                  : L"Phone Remote returned to remote-control mode.",
+                                  ? ot::core::trW(L"Play in this browser mode enabled for paired Phone Remote.")
+                                  : ot::core::trW(L"Phone Remote returned to remote-control mode."),
                               ot::core::nowUnixMs());
             handled = true;
         }
@@ -14255,7 +14257,7 @@ int runApp(const LaunchOptions& options) {
             blacklistStore.removeTrack(state.requestRemoveBlacklistId, ot::core::toUtf8(state.requestRemoveBlacklistName));
             blacklistStore.save(blacklistPath);
             syncBlacklistUi();
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed track from blacklist.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Removed track from blacklist."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestRemoveBlacklistArtist) {
@@ -14263,7 +14265,7 @@ int runApp(const LaunchOptions& options) {
             blacklistStore.removeArtist(state.requestRemoveBlacklistId, ot::core::toUtf8(state.requestRemoveBlacklistName));
             blacklistStore.save(blacklistPath);
             syncBlacklistUi();
-            ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Removed artist from blacklist.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Removed artist from blacklist."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestToggleEnhancePlaylist) {
@@ -14320,13 +14322,13 @@ int runApp(const LaunchOptions& options) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success,
                                       addedRecs > 0
                                           ? (L"Enhanced playlist — added " + std::to_wstring(addedRecs) + L" recommended track(s).")
-                                          : L"Playlist Enhance enabled (no new local recommendations available yet).",
+                                          : ot::core::trW(L"Playlist Enhance enabled (no new local recommendations available yet)."),
                                       ot::core::nowUnixMs());
                 } else {
                     state.enhancedPlaylistIds.erase(it);
                     settings.set("enhancedCollections", state.enhancedPlaylistIds);
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                      L"Playlist Enhance disabled.", ot::core::nowUnixMs());
+                                      ot::core::trW(L"Playlist Enhance disabled."), ot::core::nowUnixMs());
                 }
             }
             handled = true;
@@ -14343,7 +14345,7 @@ int runApp(const LaunchOptions& options) {
                                       ot::core::nowUnixMs());
                 } else {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                      L"No duplicate tracks found in this playlist.",
+                                      ot::core::trW(L"No duplicate tracks found in this playlist."),
                                       ot::core::nowUnixMs());
                 }
             }
@@ -14417,7 +14419,7 @@ int runApp(const LaunchOptions& options) {
                 localPlaylists.save();
                 state.smartReorderPreviewOpen = false;
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  L"Smart reorder applied — Undo available.", ot::core::nowUnixMs());
+                                  ot::core::trW(L"Smart reorder applied — Undo available."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -14439,7 +14441,7 @@ int runApp(const LaunchOptions& options) {
                 it->tracks = std::move(state.smartReorderUndoBackup);
                 state.smartReorderUndoBackup.clear();
                 state.smartReorderUndoPlaylistId.clear();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Restored previous track order.", ot::core::nowUnixMs());
+                ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Restored previous track order."), ot::core::nowUnixMs());
             }
             handled = true;
         }
@@ -14472,7 +14474,7 @@ int runApp(const LaunchOptions& options) {
             state.requestArtistShare = false;
             const std::wstring url = L"omnitune://artist/" + ot::core::toWide(state.artistId);
             ot::ui::clipboard::setText(window.hwnd(), url);
-            ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Artist share link copied.", ot::core::nowUnixMs());
+            ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Artist share link copied."), ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestArtistAppearsOn) {
@@ -14515,14 +14517,14 @@ int runApp(const LaunchOptions& options) {
                 if (it == state.savedAlbumIds.end()) {
                     state.savedAlbumIds.push_back(state.albumId);
                     state.albumSaved = true;
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Album saved to Library.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Album saved to Library."), ot::core::nowUnixMs());
                 } else {
                     state.savedAlbumIds.erase(it);
                     state.albumSaved = false;
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, L"Album removed from Library.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"Album removed from Library."), ot::core::nowUnixMs());
                 }
                 if (!saveSavedAlbumsAtomic()) {
-                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, L"Could not save albums to disk.", ot::core::nowUnixMs());
+                    ot::ui::pushToast(state, ot::ui::ToastKind::Error, ot::core::trW(L"Could not save albums to disk."), ot::core::nowUnixMs());
                 }
             }
             handled = true;
@@ -14597,7 +14599,7 @@ int runApp(const LaunchOptions& options) {
                 if (auto pid = localPlaylists.create(pName, items)) {
                     localPlaylists.save();
                     ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                      L"Added album to new playlist.", ot::core::nowUnixMs());
+                                      ot::core::trW(L"Added album to new playlist."), ot::core::nowUnixMs());
                 }
             }
             handled = true;
@@ -14730,7 +14732,7 @@ int runApp(const LaunchOptions& options) {
                 req.metadata.album = req.album;
                 if (req.videoId.empty()) {
                     ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                      L"Play or pin a YouTube source for \"" + state.requestDownloadTitle +
+                                      ot::core::trW(L"Play or pin a YouTube source for \"") + state.requestDownloadTitle +
                                           L"\" before downloading.", ot::core::nowUnixMs());
                 } else {
                     downloadQueue->enqueue(std::move(req), settings);
@@ -14863,7 +14865,7 @@ int runApp(const LaunchOptions& options) {
                 likedTracks.save(appPaths.likedTracks);
                 refreshLikedTrackRows(state, likedTracks, appPaths.bpmStore);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  added ? L"Saved to Liked Songs." : L"Removed from Liked Songs.",
+                                  added ? ot::core::trW(L"Saved to Liked Songs.") : ot::core::trW(L"Removed from Liked Songs."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -14974,7 +14976,7 @@ int runApp(const LaunchOptions& options) {
                     }
                 }
                 ::CloseClipboard();
-                ot::ui::pushToast(state, ot::ui::ToastKind::Success, L"Track link copied to clipboard.",
+                ot::ui::pushToast(state, ot::ui::ToastKind::Success, ot::core::trW(L"Track link copied to clipboard."),
                                   ot::core::nowUnixMs());
             }
             handled = true;
@@ -15182,7 +15184,7 @@ int runApp(const LaunchOptions& options) {
         if (ot::app::qa::fixtureRoot().empty()) ot::app::commands::initSystemFeatures();
         if (const auto crashInfo = ot::core::CrashHandler::consumeUnreported()) {
             ot::ui::pushToast(state, ot::ui::ToastKind::Error,
-                              L"Recovered from an unexpected shutdown (" + ot::core::toWide(*crashInfo) +
+                              ot::core::trW(L"Recovered from an unexpected shutdown (") + ot::core::toWide(*crashInfo) +
                                   L"). Check crashes folder for minidump.",
                               ot::core::nowUnixMs(), 10'000);
         }

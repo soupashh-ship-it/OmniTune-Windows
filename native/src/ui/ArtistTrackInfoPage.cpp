@@ -1,5 +1,6 @@
 #include "ui/ArtistTrackInfoPage.h"
 
+#include "core/I18n.h"
 #include "core/Wave3BHelpers.h"
 #include "ui/CollapsingHeader.h"
 #include "ui/Controls.h"
@@ -143,14 +144,14 @@ public:
             rebuildShelf(i);
             shelves_[i]->setVisible(i == 0);
         }
-        sortBtn_ = add<Button>(ButtonKind::Ghost, state_.artistDiscographySortAlpha ? L"Sort: A\u2013Z" : L"Sort: Newest");
+        sortBtn_ = add<Button>(ButtonKind::Ghost, state_.artistDiscographySortAlpha ? ot::core::trW(L"Sort: A\u2013Z") : ot::core::trW(L"Sort: Newest"));
         sortBtn_->onClick = [this] {
             state_.artistDiscographySortAlpha = !state_.artistDiscographySortAlpha;
             sortBtn_->setLabel(state_.artistDiscographySortAlpha ? L"Sort: A\u2013Z" : L"Sort: Newest");
             for (int n = 0; n < 4; ++n) rebuildShelf(n);
             requestLayout(); invalidate();
         };
-        viewAllBtn_ = add<Button>(ButtonKind::Ghost, state_.artistDiscographyViewAll ? L"Show fewer" : L"View all");
+        viewAllBtn_ = add<Button>(ButtonKind::Ghost, state_.artistDiscographyViewAll ? ot::core::trW(L"Show fewer") : ot::core::trW(L"View all"));
         viewAllBtn_->onClick = [this] {
             state_.artistDiscographyViewAll = !state_.artistDiscographyViewAll;
             viewAllBtn_->setLabel(state_.artistDiscographyViewAll ? L"Show fewer" : L"View all");
@@ -179,8 +180,8 @@ public:
     void paint(Canvas& c) override {
         if (releases(active_).empty())
             c.text(active_ == 3 && !state_.artistAppearsOnLoaded
-                       ? L"Fetching appearances\u2026"
-                       : L"No releases available in this category.",
+                       ? ot::core::trW(L"Fetching appearances\u2026")
+                       : ot::core::trW(L"No releases available in this category."),
                    gfx::type::secondary, gfx::makeRect(0, rect().top + 48, rect().width(), 36), colors().fgTertiary);
         paintChildren(c);
     }
@@ -361,7 +362,7 @@ public:
             c.text(eyebrow, gfx::type::monoLabel, {tx, r.cy() - 30.f, tx + tw, r.cy() - 12.f}, colors().fgTertiary);
         }
         c.text(release->title, gfx::type::body.withSize(15), {tx, r.cy() - 10.f, tx + tw, r.cy() + 14.f}, colors().fgPrimary);
-        c.text(L"Album", gfx::type::caption, {tx, r.cy() + 14.f, tx + tw, r.cy() + 32.f}, colors().fgSecondary);
+        c.text(ot::core::trW(L"Album"), gfx::type::caption, {tx, r.cy() + 14.f, tx + tw, r.cy() + 32.f}, colors().fgSecondary);
     }
 private:
     ShellState& state_;
@@ -372,7 +373,7 @@ public:
     explicit ArtistOverview(ShellState& state) : state_(state) {
         table_ = setArtistTrackTable(*this, state);
         if (state.artistTopTracks.size() > 5) {
-            expandBtn_ = add<Button>(ButtonKind::Ghost, state.artistTopTracksExpanded ? L"Show less" : L"Show more (10)");
+            expandBtn_ = add<Button>(ButtonKind::Ghost, state.artistTopTracksExpanded ? ot::core::trW(L"Show less") : ot::core::trW(L"Show more (10)"));
             expandBtn_->onClick = [&state] {
                 state.artistTopTracksExpanded = !state.artistTopTracksExpanded;
             };
@@ -401,7 +402,7 @@ public:
     }
     void paint(Canvas& c) override {
         const Rect r = rect();
-        c.text(L"Popular tracks", gfx::type::sectionTitle, {r.left,r.top,r.right,r.top+30}, colors().fgPrimary);
+        c.text(ot::core::trW(L"Popular tracks"), gfx::type::sectionTitle, {r.left,r.top,r.right,r.top+30}, colors().fgPrimary);
         paintChildren(c);
     }
 private:
@@ -768,7 +769,7 @@ void populateTrackInfoPage(Column& body, ShellState& state) {
     DetailHeaderData data;
     data.standalone = true;
     data.stacked = state.windowWidth < 600;
-    data.label = L"TRACK INFO";
+    data.label = ot::core::trW(L"TRACK INFO");
     data.title = state.trackInfoTitle.empty() ? L"Track info" : state.trackInfoTitle;
     data.description = state.trackInfoArtist;
     data.cover = state.trackInfoCover;
@@ -779,7 +780,7 @@ void populateTrackInfoPage(Column& body, ShellState& state) {
     const auto spec = [&](std::wstring label, std::wstring value) {
         auto* card = specs->add<Column>(6.f);
         card->add<Label>(std::move(label), gfx::type::monoLabel, Tone::Tertiary);
-        auto* text = card->add<Label>(value.empty() ? L"Unavailable" : std::move(value), gfx::type::body);
+        auto* text = card->add<Label>(value.empty() ? ot::core::trW(L"Unavailable") : std::move(value), gfx::type::body);
         text->setWrap(true, 2);
     };
     spec(L"CODEC", state.trackInfoPath.empty() ? L"" : std::filesystem::path(state.trackInfoPath).extension().wstring());
@@ -788,13 +789,13 @@ void populateTrackInfoPage(Column& body, ShellState& state) {
     spec(L"SAMPLE RATE", facts.sampleRate);
     spec(L"DURATION", state.trackInfoDurationMs > 0 ? formatDuration(state.trackInfoDurationMs) : L"");
     spec(L"BPM / AUTOMIX", state.trackInfoBpm > 0 ? std::to_wstring(static_cast<int>(state.trackInfoBpm + .5)) : L"");
-    auto* pathLabel = body.add<Label>(L"FILE PATH", gfx::type::monoLabel, Tone::Tertiary);
-    auto* path = body.add<Label>(state.trackInfoPath.empty() ? L"Unavailable" : state.trackInfoPath,
+    auto* pathLabel = body.add<Label>(ot::core::trW(L"FILE PATH"), gfx::type::monoLabel, Tone::Tertiary);
+    auto* path = body.add<Label>(state.trackInfoPath.empty() ? ot::core::trW(L"Unavailable") : state.trackInfoPath,
                                  gfx::type::secondary, Tone::Secondary);
     path->setWrap(true, 3);
     (void)pathLabel;
     if (state.trackInfoLoading) {
-        auto* status = body.add<Label>(L"Looking up credits and Genius facts…", gfx::type::secondary, Tone::Secondary);
+        auto* status = body.add<Label>(ot::core::trW(L"Looking up credits and Genius facts…"), gfx::type::secondary, Tone::Secondary);
         status->setWrap(true, 2);
         body.add<Spinner>(20.f);
         return;

@@ -1,5 +1,6 @@
 #include "ui/HomeSearchPage.h"
 
+#include "core/I18n.h"
 #include "ui/Controls.h"
 #include "ui/Layout.h"
 #include "gfx/CoverImageCache.h"
@@ -134,7 +135,7 @@ void tiles(Column& body, std::vector<PageAction> items, bool quick) {
         Button* remove = nullptr;
         if (item.play) {
             remove = tile->add<Button>(ButtonKind::Icon, L"", "close");
-            remove->setTooltip(quick ? L"Remove from Home" : L"Remove recent search");
+            remove->setTooltip(quick ? ot::core::trW(L"Remove from Home") : ot::core::trW(L"Remove recent search"));
             remove->onClick = std::move(item.play);
         }
         tile->onLayout = [open, remove, quick](Box& b) {

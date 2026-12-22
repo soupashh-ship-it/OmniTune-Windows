@@ -1,4 +1,5 @@
 #include "core/PodcastChapters.h"
+#include "core/I18n.h"
 #include "ui/PodcastsSocialProfilePage.h"
 
 #include "ui/Controls.h"
@@ -86,15 +87,15 @@ public:
     PodcastShowCard(ShellState& state, ShellState::PodcastShowUiState show)
         : state_(&state), show_(std::move(show)),
           title_(add<Label>(show_.name, gfx::type::sectionTitle)),
-          publisher_(add<Label>(show_.publisher.empty() ? L"Podcast" : show_.publisher,
+          publisher_(add<Label>(show_.publisher.empty() ? ot::core::trW(L"Podcast") : show_.publisher,
                                 gfx::type::caption, Tone::Tertiary)),
           description_(add<Label>(show_.description, gfx::type::secondary, Tone::Secondary)) {
         hitTestVisible = false;
         image_ = show_.imageUrl;
         title_->setWrap(true, 2);
         description_->setWrap(true, 2);
-        open_ = add<Button>(ButtonKind::Secondary, L"Open show");
-        open_->setTooltip(L"Open podcast episodes");
+        open_ = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Open show"));
+        open_->setTooltip(ot::core::trW(L"Open podcast episodes"));
         const std::string feed = show_.feedUrl;
         open_->onClick = [state = state_, feed] {
             if (feed.empty()) return;
@@ -107,7 +108,7 @@ public:
             state->requestPodcastOpenFeedUrl = feed;
         };
         subscribe_ = add<Button>(show_.subscribed ? ButtonKind::Chip : ButtonKind::Primary,
-                                 show_.subscribed ? L"Subscribed" : L"Subscribe");
+                                 show_.subscribed ? ot::core::trW(L"Subscribed") : ot::core::trW(L"Subscribe"));
         subscribe_->setActive(show_.subscribed);
         subscribe_->onClick = [state = state_, feed] { state->requestPodcastToggleSubscribeUrl = feed; };
     }
@@ -235,22 +236,22 @@ public:
         }
 
         auto* actions = content_->slot<Grid>(0.f, 126.0f, 8.0f, [](float) { return 36.0f; });
-        auto* play = actions->add<Button>(ButtonKind::Primary, episode_.progressMs > 0 ? L"Resume" : L"Play");
+        auto* play = actions->add<Button>(ButtonKind::Primary, episode_.progressMs > 0 ? ot::core::trW(L"Resume") : ot::core::trW(L"Play"));
         play->onClick = [state = state_, id = episode_.id, start = episode_.progressMs] {
             state->requestPodcastPlayEpisodeId = id;
             state->requestPodcastPlayStartMs = start > 0 ? start : 0;
         };
         auto* download = actions->add<Button>(ButtonKind::Secondary,
-            episode_.downloaded ? L"Delete download" : L"Download");
+            episode_.downloaded ? ot::core::trW(L"Delete download") : ot::core::trW(L"Download"));
         download->onClick = [state = state_, id = episode_.id, downloaded = episode_.downloaded] {
             if (downloaded) state->requestPodcastDeleteDownloadEpisodeId = id;
             else state->requestPodcastDownloadEpisodeId = id;
         };
-        auto* played = actions->add<Button>(ButtonKind::Secondary, episode_.completed ? L"Mark unplayed" : L"Mark done");
+        auto* played = actions->add<Button>(ButtonKind::Secondary, episode_.completed ? ot::core::trW(L"Mark unplayed") : ot::core::trW(L"Mark done"));
         played->onClick = [state = state_, id = episode_.id] { state->requestPodcastTogglePlayedEpisodeId = id; };
         if (!episode_.chapters.empty() || !episode_.chaptersUrl.empty()) {
             auto* chapters = actions->add<Button>(ButtonKind::Chip,
-                state.expandedChaptersEpisodeId == episode_.id ? L"Hide chapters" : L"Chapters");
+                state.expandedChaptersEpisodeId == episode_.id ? L"Hide chapters" : ot::core::trW(L"Chapters"));
             chapters->setActive(state.expandedChaptersEpisodeId == episode_.id);
             chapters->onClick = [state = state_, id = episode_.id, url = episode_.chaptersUrl] {
                 if (state->expandedChaptersEpisodeId == id) {
@@ -272,16 +273,16 @@ public:
         if (episode_.hasTranscripts) {
             auto* transcript = actions->add<Button>(ButtonKind::Chip,
                 state.podcastTranscriptEpisodeId == episode_.id && !state.podcastTranscriptCues.empty()
-                    ? L"Transcript (open)" : L"Transcript");
+                    ? ot::core::trW(L"Transcript (open)") : ot::core::trW(L"Transcript"));
             transcript->setActive(state.podcastTranscriptEpisodeId == episode_.id);
             transcript->onClick = [state = state_, id = episode_.id] {
                 state->requestPodcastLoadTranscriptEpisodeId = id;
             };
         }
         if (state.expandedChaptersEpisodeId == episode_.id) {
-            content_->slot<Label>(22.f, L"Chapters · select a timestamp to seek", gfx::type::monoLabel, Tone::Tertiary);
+            content_->slot<Label>(22.f, ot::core::trW(L"Chapters · select a timestamp to seek"), gfx::type::monoLabel, Tone::Tertiary);
             if (episode_.chapters.empty()) {
-                content_->slot<Label>(36.f, L"No chapter timestamps were found for this episode.", gfx::type::secondary, Tone::Tertiary);
+                content_->slot<Label>(36.f, ot::core::trW(L"No chapter timestamps were found for this episode."), gfx::type::secondary, Tone::Tertiary);
             } else {
                 for (const auto& chapter : episode_.chapters) {
                     auto* jump = content_->slot<Button>(34.f, ButtonKind::Ghost,
@@ -399,14 +400,14 @@ private:
 
 void addJamPanel(Panel& panel, ShellState& state) {
     auto& body = panel.content();
-    body.add<Label>(L"Listen Together", gfx::type::sectionTitle);
+    body.add<Label>(ot::core::trW(L"Listen Together"), gfx::type::sectionTitle);
     const std::wstring status = !state.jamActive ? L"Idle"
         : state.jamConnected ? L"Connected" : L"Connecting";
     body.add<Label>(L"Jam · " + status, gfx::type::monoLabel,
                     state.jamConnected ? Tone::Accent : Tone::Tertiary);
 
     if (!state.jamActive) {
-        addAction(body, ButtonKind::Primary, L"Start Jam", [&state] { state.requestJamStartHost = true; });
+        addAction(body, ButtonKind::Primary, ot::core::trW(L"Start Jam"), [&state] { state.requestJamStartHost = true; });
         auto* invite = body.add<TextBox>(TextBox::Look::Field, L"Paste Jam invite link or code");
         invite->setTooltip(L"social.jam-invite");
         invite->setConfig({2048, false, false, true, false});
@@ -416,7 +417,7 @@ void addJamPanel(Panel& panel, ShellState& state) {
         invite->onFocus = [&state] { state.jamInviteFocused = true; };
         invite->onBlur = [&state] { state.jamInviteFocused = false; };
         invite->onSubmit = [&state](const std::wstring&) { state.requestJamJoin = true; };
-        addAction(body, ButtonKind::Secondary, L"Join Jam", [&state] { state.requestJamJoin = true; });
+        addAction(body, ButtonKind::Secondary, ot::core::trW(L"Join Jam"), [&state] { state.requestJamJoin = true; });
         return;
     }
 
@@ -433,19 +434,19 @@ void addJamPanel(Panel& panel, ShellState& state) {
         auto* link = body.add<Label>(state.jamInviteLink, gfx::type::caption, Tone::Tertiary);
         link->setWrap(true, 3);
     }
-    addAction(body, ButtonKind::Primary, L"Copy invite", [&state] { state.requestJamCopyInvite = true; });
+    addAction(body, ButtonKind::Primary, ot::core::trW(L"Copy invite"), [&state] { state.requestJamCopyInvite = true; });
     if (state.jamIsHost) {
-        addAction(body, ButtonKind::Secondary, L"New invite link", [&state] { state.requestJamRotateInvite = true; });
+        addAction(body, ButtonKind::Secondary, ot::core::trW(L"New invite link"), [&state] { state.requestJamRotateInvite = true; });
         addAction(body, ButtonKind::Chip,
-                  state.jamGuestsCanControl ? L"Guests control: On" : L"Guests control: Off",
+                  state.jamGuestsCanControl ? ot::core::trW(L"Guests control: On") : ot::core::trW(L"Guests control: Off"),
                   [&state] { state.requestJamToggleGuestsControl = true; }, true, state.jamGuestsCanControl);
     } else {
-        addAction(body, ButtonKind::Secondary, L"Wrong match? Sync videoId",
+        addAction(body, ButtonKind::Secondary, ot::core::trW(L"Wrong match? Sync videoId"),
                   [&state] { state.requestJamGuestMatchOverride = true; });
     }
-    addAction(body, ButtonKind::Secondary, L"Leave Jam", [&state] { state.requestJamLeave = true; });
+    addAction(body, ButtonKind::Secondary, ot::core::trW(L"Leave Jam"), [&state] { state.requestJamLeave = true; });
 
-    body.add<Label>(L"Members", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Members"), gfx::type::monoLabel, Tone::Tertiary);
     if (state.jamMembers.empty()) addMessage(body, L"No members are currently listed.");
     for (const auto& member : state.jamMembers) {
         const std::wstring role = member.host ? L" · Host" : member.online ? L" · Online" : L" · Away";
@@ -453,7 +454,7 @@ void addJamPanel(Panel& panel, ShellState& state) {
         if (state.jamIsHost && !member.host) {
             auto* row = body.add<Grid>(132.0f, 8.0f, [](float) { return 36.0f; });
             row->add<Label>(name, gfx::type::secondary, member.online ? Tone::Secondary : Tone::Tertiary);
-            auto* kick = row->add<Button>(ButtonKind::Secondary, L"Remove member");
+            auto* kick = row->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Remove member"));
             const std::string id = member.deviceId;
             kick->onClick = [&state, id] { state.requestJamKickMemberId = id; };
         } else {
@@ -465,16 +466,16 @@ void addJamPanel(Panel& panel, ShellState& state) {
 
 void addBlendPanel(Panel& panel, ShellState& state) {
     auto& body = panel.content();
-    body.add<Label>(L"Taste Blend", gfx::type::sectionTitle);
-    addAction(body, ButtonKind::Primary, state.blendBusy ? L"Creating or syncing…" : L"New Blend",
+    body.add<Label>(ot::core::trW(L"Taste Blend"), gfx::type::sectionTitle);
+    addAction(body, ButtonKind::Primary, state.blendBusy ? ot::core::trW(L"Creating or syncing…") : ot::core::trW(L"New Blend"),
               [&state] { state.requestBlendCreate = true; }, !state.blendBusy);
-    addAction(body, ButtonKind::Secondary, L"See what will be shared",
+    addAction(body, ButtonKind::Secondary, ot::core::trW(L"See what will be shared"),
               [&state] { state.requestBlendPreviewPrivacy = true; }, !state.blendBusy);
     if (state.blendPrivacyPreviewOpen) {
         auto* note = body.add<Label>(state.blendPrivacyPreviewNote, gfx::type::caption, Tone::Accent);
         note->setWrap(true, 4);
         if (!state.blendPrivacyTopTracks.empty()) {
-            body.add<Label>(L"Top tracks included", gfx::type::monoLabel, Tone::Tertiary);
+            body.add<Label>(ot::core::trW(L"Top tracks included"), gfx::type::monoLabel, Tone::Tertiary);
             for (const auto& t : state.blendPrivacyTopTracks) {
                 body.add<Label>(L"• " + t, gfx::type::caption, Tone::Secondary);
             }
@@ -488,7 +489,7 @@ void addBlendPanel(Panel& panel, ShellState& state) {
             auto* al = body.add<Label>(artistsLine, gfx::type::caption, Tone::Secondary);
             al->setWrap(true, 2);
         }
-        addAction(body, ButtonKind::Primary, L"Confirm & Create Blend",
+        addAction(body, ButtonKind::Primary, ot::core::trW(L"Confirm & Create Blend"),
                   [&state] { state.requestBlendConfirmConsent = true; }, !state.blendBusy);
     }
     auto* invite = body.add<TextBox>(TextBox::Look::Field, L"Paste omnitune://blend/... invite");
@@ -500,9 +501,9 @@ void addBlendPanel(Panel& panel, ShellState& state) {
     invite->onFocus = [&state] { state.blendInviteFocused = true; };
     invite->onBlur = [&state] { state.blendInviteFocused = false; };
     invite->onSubmit = [&state](const std::wstring&) { state.requestBlendJoin = true; };
-    addAction(body, ButtonKind::Secondary, L"Join Blend", [&state] { state.requestBlendJoin = true; }, !state.blendBusy);
+    addAction(body, ButtonKind::Secondary, ot::core::trW(L"Join Blend"), [&state] { state.requestBlendJoin = true; }, !state.blendBusy);
 
-    body.add<Label>(L"Your Blends", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Your Blends"), gfx::type::monoLabel, Tone::Tertiary);
     if (state.blendRecords.empty()) {
         addMessage(body, L"Create a Taste Blend and share its encrypted invite with a friend.");
         return;
@@ -525,20 +526,20 @@ void addBlendPanel(Panel& panel, ShellState& state) {
         body.add<Label>(match, gfx::type::secondary,
                         blend.matchPercent >= 0 ? Tone::Accent : Tone::Tertiary);
         auto* actions = body.add<Grid>(132.0f, 8.0f, [](float) { return 38.0f; });
-        auto* play = actions->add<Button>(ButtonKind::Primary, L"Play Mix");
+        auto* play = actions->add<Button>(ButtonKind::Primary, ot::core::trW(L"Play Mix"));
         play->setEnabled(!blend.rows.empty());
         play->onClick = [&state, id = blend.id] { state.requestBlendPlayId = id; };
-        auto* refresh = actions->add<Button>(ButtonKind::Secondary, L"Refresh");
+        auto* refresh = actions->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Refresh"));
         refresh->setEnabled(!state.blendBusy);
         refresh->onClick = [&state, id = blend.id] { state.requestBlendRefreshId = id; };
-        auto* leave = actions->add<Button>(ButtonKind::Secondary, L"Leave");
+        auto* leave = actions->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Leave"));
         leave->setDestructive(true);
         leave->onClick = [&state, id = blend.id] { state.requestBlendLeaveId = id; };
 
         if (blend.rows.empty()) {
             addMessage(body, L"No shared playlist rows are available yet.");
         } else {
-            addAction(body, ButtonKind::Secondary, L"Open Blend playlist", [&state, blend] {
+            addAction(body, ButtonKind::Secondary, ot::core::trW(L"Open Blend playlist"), [&state, blend] {
                 state.albumId = "blend:" + blend.id;
                 state.albumName = blend.membersLabel.empty() ? L"Taste Blend" : blend.membersLabel;
                 state.albumArtist = L"Taste Blend";
@@ -550,7 +551,7 @@ void addBlendPanel(Panel& panel, ShellState& state) {
                                                  static_cast<int>(state.albumTracks.size() + 1)});
                 state.route = Route::Album;
             });
-            body.add<Label>(L"Blend tracks", gfx::type::monoLabel, Tone::Tertiary);
+            body.add<Label>(ot::core::trW(L"Blend tracks"), gfx::type::monoLabel, Tone::Tertiary);
             for (const auto& track : blend.rows) {
                 std::wstring line = track.title;
                 if (!track.artist.empty()) line += L" · " + track.artist;
@@ -667,7 +668,7 @@ public:
         cover_ = add<CoverArt>(state, playlist_.cover, radii().art);
         open_ = add<Button>(ButtonKind::Ghost, playlist_.title);
         open_->setTrailing(L"Open");
-        open_->setTooltip(L"Open playlist in Spotify");
+        open_->setTooltip(ot::core::trW(L"Open playlist in Spotify"));
         details_ = add<Label>(playlist_.owner + L"  ·  " + std::to_wstring(playlist_.trackCount) + L" tracks",
                               gfx::type::caption, Tone::Tertiary);
         open_->onClick = [this] { open(); };
@@ -917,9 +918,9 @@ private:
 
 void populatePodcastsPage(Column& body, ShellState& state) {
     if (state.selectedPodcastFeedUrl.empty()) {
-    body.add<Label>(L"APPLE PODCASTS \u00B7 RSS", gfx::type::monoLabel, Tone::Tertiary);
-    body.add<Label>(L"Podcasts", gfx::type::displayM.withSize(40));
-    std::wstring subtitle = L"Subscriptions, chapters, and offline downloads";
+    body.add<Label>(ot::core::trW(L"APPLE PODCASTS \u00B7 RSS"), gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Podcasts"), gfx::type::displayM.withSize(40));
+    std::wstring subtitle = ot::core::trW(L"Subscriptions, chapters, and offline downloads");
     if (state.podcastSavedTimeMs > 0)
         subtitle += L" · " + formatPlaybackTime(state.podcastSavedTimeMs) + L" saved by silence trimming";
     if (state.podcastMeteredConnection) subtitle += L" · Metered connection";
@@ -928,18 +929,18 @@ void populatePodcastsPage(Column& body, ShellState& state) {
     auto* toolbar = body.add<Panel>();
     addPodcastQuery(*toolbar, state);
     auto* searches = toolbar->content().add<Grid>(130.0f, 8.0f, [](float) { return 38.0f; });
-    auto* search = searches->add<Button>(ButtonKind::Primary, state.podcastLoading ? L"Searching…" : L"Search");
+    auto* search = searches->add<Button>(ButtonKind::Primary, state.podcastLoading ? ot::core::trW(L"Searching…") : ot::core::trW(L"Search"));
     search->setEnabled(!state.podcastLoading);
     search->onClick = [&state] { state.requestPodcastSearch = true; };
-    auto* charts = searches->add<Button>(ButtonKind::Secondary, L"Top Charts");
+    auto* charts = searches->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Top Charts"));
     charts->setEnabled(!state.podcastLoading);
     charts->onClick = [&state] {
         state.podcastTab = 1;
         state.requestPodcastCharts = true;
     };
-    auto* import = searches->add<Button>(ButtonKind::Secondary, L"Import OPML");
+    auto* import = searches->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Import OPML"));
     import->onClick = [&state] { state.requestPodcastImportOpml = true; };
-    auto* exportOpml = searches->add<Button>(ButtonKind::Secondary, L"Export OPML");
+    auto* exportOpml = searches->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Export OPML"));
     exportOpml->onClick = [&state] { state.requestPodcastExportOpml = true; };
 
     auto* tabs = body.add<Grid>(140.0f, 8.0f, [](float) { return 36.0f; });
@@ -971,7 +972,7 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             DetailHeaderData data;
             data.standalone = true;
             data.stacked = state.windowWidth < 600;
-            data.label = L"PODCAST SHOW";
+            data.label = ot::core::trW(L"PODCAST SHOW");
             data.title = show->name;
             data.description = show->description;
             data.metadata = show->publisher;
@@ -987,7 +988,7 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             header->setData(std::move(data));
         }
     }
-    if (state.selectedPodcastFeedUrl.empty()) body.add<Label>(state.podcastTab == 1 ? L"Popular podcasts \u00B7 APPLE PODCASTS CHART" : L"Your subscriptions", gfx::type::sectionTitle);
+    if (state.selectedPodcastFeedUrl.empty()) body.add<Label>(state.podcastTab == 1 ? L"Popular podcasts \u00B7 APPLE PODCASTS CHART" : ot::core::trW(L"Your subscriptions"), gfx::type::sectionTitle);
     if (shows.empty()) {
         const std::wstring empty = state.podcastTab == 1
             ? L"Search for a show or open Top Charts to browse podcasts."
@@ -1006,25 +1007,25 @@ void populatePodcastsPage(Column& body, ShellState& state) {
         back15->onClick = [&state] { state.requestPodcastSkipDeltaMs = -15'000; };
         auto* fwd30 = strip->add<Button>(ButtonKind::Secondary, L"+30s");
         fwd30->onClick = [&state] { state.requestPodcastSkipDeltaMs = 30'000; };
-        auto* prevCh = strip->add<Button>(ButtonKind::Secondary, L"Prev Chapter");
+        auto* prevCh = strip->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Prev Chapter"));
         prevCh->onClick = [&state] { state.requestPodcastChapterDelta = -1; };
-        auto* nextCh = strip->add<Button>(ButtonKind::Secondary, L"Next Chapter");
+        auto* nextCh = strip->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Next Chapter"));
         nextCh->onClick = [&state] { state.requestPodcastChapterDelta = 1; };
         auto* trimBtn = strip->add<Button>(state.podcastShowSilenceTrim ? ButtonKind::Primary : ButtonKind::Secondary,
-            state.podcastShowSilenceTrim ? L"Silence Trim: ON" : L"Silence Trim");
+            state.podcastShowSilenceTrim ? ot::core::trW(L"Silence Trim: ON") : ot::core::trW(L"Silence Trim"));
         trimBtn->onClick = [&state] {
             state.podcastShowSilenceTrim = !state.podcastShowSilenceTrim;
             state.requestPodcastShowSpeechSave = true;
         };
         auto* boostBtn = strip->add<Button>(state.podcastShowVoiceBoost ? ButtonKind::Primary : ButtonKind::Secondary,
-            state.podcastShowVoiceBoost ? L"Voice Boost: ON" : L"Voice Boost");
+            state.podcastShowVoiceBoost ? ot::core::trW(L"Voice Boost: ON") : ot::core::trW(L"Voice Boost"));
         boostBtn->onClick = [&state] {
             state.podcastShowVoiceBoost = !state.podcastShowVoiceBoost;
             state.requestPodcastShowSpeechSave = true;
         };
         if (!state.podcastTranscriptCues.empty() || state.podcastTranscriptLoading ||
             !state.podcastTranscriptStatus.empty()) {
-            std::wstring heading = L"SYNCED TRANSCRIPT";
+            std::wstring heading = ot::core::trW(L"SYNCED TRANSCRIPT");
             if (!state.podcastTranscriptEpisodeTitle.empty()) {
                 heading += L"  ·  " + state.podcastTranscriptEpisodeTitle;
             }
@@ -1044,7 +1045,7 @@ void populatePodcastsPage(Column& body, ShellState& state) {
             };
             auto* followBtn = bar->add<Button>(
                 state.podcastTranscriptFollowPlayback ? ButtonKind::Primary : ButtonKind::Secondary,
-                state.podcastTranscriptFollowPlayback ? L"Following" : L"Follow playback");
+                state.podcastTranscriptFollowPlayback ? ot::core::trW(L"Following") : ot::core::trW(L"Follow playback"));
             followBtn->setActive(state.podcastTranscriptFollowPlayback);
             followBtn->onClick = [&state] {
                 state.podcastTranscriptFollowPlayback = !state.podcastTranscriptFollowPlayback;
@@ -1076,16 +1077,16 @@ void populatePodcastsPage(Column& body, ShellState& state) {
 }
 
 void populateSocialPage(Column& body, ShellState& state) {
-    body.add<Label>(L"Social", gfx::type::title);
-    body.add<Label>(L"Listen Together sessions and Taste Blend mixes",
+    body.add<Label>(ot::core::trW(L"Social"), gfx::type::title);
+    body.add<Label>(ot::core::trW(L"Listen Together sessions and Taste Blend mixes"),
                     gfx::type::secondary, Tone::Tertiary);
     body.add<SocialPanels>(state);
 }
 
 void populateProfilePage(Column& body, ShellState& state) {
-    body.add<Label>(L"Spotify Profile", gfx::type::title);
+    body.add<Label>(ot::core::trW(L"Spotify Profile"), gfx::type::title);
     if (state.profileLoading) {
-        auto* loading = body.add<Label>(L"Loading your Spotify profile…", gfx::type::secondary, Tone::Tertiary);
+        auto* loading = body.add<Label>(ot::core::trW(L"Loading your Spotify profile…"), gfx::type::secondary, Tone::Tertiary);
         loading->setRect({0.0f, 0.0f, 0.0f, 48.0f});
         body.add<Spinner>(20.0f);
         return;
@@ -1099,13 +1100,13 @@ void populateProfilePage(Column& body, ShellState& state) {
         const bool disconnected = state.profileId.empty() ||
             state.profileStatus.find(L"Connect Spotify") != std::wstring::npos;
         addAction(message->content(), ButtonKind::Primary,
-                  disconnected ? L"Connect Spotify" : L"Retry profile",
+                  disconnected ? ot::core::trW(L"Connect Spotify") : ot::core::trW(L"Retry profile"),
                   [&state, disconnected] { openProfileRetry(state, disconnected); });
         return;
     }
 
     body.add<ProfileHero>(state);
-    body.add<Label>(L"Public playlists", gfx::type::sectionTitle);
+    body.add<Label>(ot::core::trW(L"Public playlists"), gfx::type::sectionTitle);
     const std::size_t count = (std::min<std::size_t>)(6, state.profilePlaylists.size());
     if (count == 0) addMessage(body, L"No public playlists were returned for this profile.");
     for (std::size_t i = 0; i < count; ++i)

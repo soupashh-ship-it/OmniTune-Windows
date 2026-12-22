@@ -1,5 +1,6 @@
 #include "ui/AudiobooksPage.h"
 
+#include "core/I18n.h"
 #include "core/Audiobooks.h"
 #include "core/Util.h"
 #include "ui/Canvas.h"
@@ -70,7 +71,7 @@ public:
         const float textTop = art.bottom + 8.0f;
         r.drawText(card_.title, {b.left + pad, textTop, b.right - pad, textTop + 20.0f},
                    12.5f, th.fgPrimary, TextAlign::Left, true);
-        r.drawText(card_.author.empty() ? L"LibriVox Volunteer" : card_.author,
+        r.drawText(card_.author.empty() ? ot::core::trW(L"LibriVox Volunteer") : card_.author,
                    {b.left + pad, textTop + 20.0f, b.right - pad, textTop + 38.0f},
                    11.0f, th.fgSecondary);
         std::wstring meta = formatDurationMono(card_.totalMs);
@@ -243,10 +244,10 @@ public:
 
         const float tx = cover.right + 22.0f;
         const float tr = b.right - 20.0f;
-        r.drawText(L"LIBRIVOX AUDIOBOOK  \u2022  PUBLIC DOMAIN  \u2022  EXCLUDED FROM MUSIC STATS",
+        r.drawText(ot::core::trW(L"LIBRIVOX AUDIOBOOK  \u2022  PUBLIC DOMAIN  \u2022  EXCLUDED FROM MUSIC STATS"),
                    {tx, b.top + 22.0f, tr, b.top + 38.0f},
                    9.5f, th.accent, TextAlign::Left, true, false, TextFont::Monospace);
-        r.drawText(state_.audiobookDetailTitle.empty() ? L"Loading audiobook\u2026" : state_.audiobookDetailTitle,
+        r.drawText(state_.audiobookDetailTitle.empty() ? ot::core::trW(L"Loading audiobook\u2026") : state_.audiobookDetailTitle,
                    {tx, b.top + 42.0f, tr, b.top + 80.0f},
                    26.0f, th.fgPrimary, TextAlign::Left, true);
         std::wstring meta = state_.audiobookDetailAuthor;
@@ -329,9 +330,9 @@ void populateAudiobooksPage(Column& body, ShellState& state) {
         body.add<Label>(hdr, gfx::type::monoLabel, Tone::Tertiary);
 
         if (state.audiobookDetailLoading) {
-            body.add<Label>(L"Loading chapters from LibriVox\u2026", gfx::type::secondary, Tone::Secondary);
+            body.add<Label>(ot::core::trW(L"Loading chapters from LibriVox\u2026"), gfx::type::secondary, Tone::Secondary);
         } else if (state.audiobookDetailChapters.empty()) {
-            body.add<Label>(L"No chapters available yet.", gfx::type::secondary, Tone::Tertiary);
+            body.add<Label>(ot::core::trW(L"No chapters available yet."), gfx::type::secondary, Tone::Tertiary);
         } else {
             for (int i = 0; i < chCount; ++i) {
                 body.add<ChapterRowWidget>(state, state.audiobookDetailChapters[static_cast<size_t>(i)], i);
@@ -340,8 +341,8 @@ void populateAudiobooksPage(Column& body, ShellState& state) {
         return;
     }
 
-    body.add<Label>(L"LIBRIVOX  \u2022  FREE PUBLIC-DOMAIN AUDIOBOOKS", gfx::type::monoLabel, Tone::Tertiary);
-    body.add<Label>(L"Audiobooks", gfx::type::displayS);
+    body.add<Label>(ot::core::trW(L"LIBRIVOX  \u2022  FREE PUBLIC-DOMAIN AUDIOBOOKS"), gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Audiobooks"), gfx::type::displayS);
 
     addRowButtons(body, {
         {L"Discover", [&state] { state.audiobooksTab = ShellState::AudiobooksTab::Discover; },
@@ -361,7 +362,7 @@ void populateAudiobooksPage(Column& body, ShellState& state) {
         input->setText(state.audiobooksSearchQuery, false);
         input->onChange = [&state](const std::wstring& q) { state.audiobooksSearchQuery = q; };
         input->onSubmit = [&state](const std::wstring&) { state.requestAudiobooksSearch = true; };
-        auto* btn = row->add<Button>(ButtonKind::Primary, L"Search");
+        auto* btn = row->add<Button>(ButtonKind::Primary, ot::core::trW(L"Search"));
         btn->onClick = [&state] { state.requestAudiobooksSearch = true; };
         row->onLayout = [input, btn](Box& owner) {
             const float w = owner.rect().width();
@@ -393,7 +394,7 @@ void populateAudiobooksPage(Column& body, ShellState& state) {
                                   ? state.audiobookSaved
                                   : state.audiobookDiscover);
     if (state.audiobooksLoading && list.empty()) {
-        body.add<Label>(L"Loading audiobooks from LibriVox\u2026", gfx::type::secondary, Tone::Secondary);
+        body.add<Label>(ot::core::trW(L"Loading audiobooks from LibriVox\u2026"), gfx::type::secondary, Tone::Secondary);
     } else if (list.empty()) {
         const wchar_t* emptyMsg = state.audiobooksTab == ShellState::AudiobooksTab::YourBooks
                                       ? L"No saved audiobooks yet. Open any book from Discover or Search to save and resume it."

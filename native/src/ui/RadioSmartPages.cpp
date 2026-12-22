@@ -1,5 +1,6 @@
 #include "ui/RadioSmartPages.h"
 
+#include "core/I18n.h"
 #include "core/Util.h"
 #include "ui/Controls.h"
 #include "ui/ShellInternal.h"
@@ -386,10 +387,10 @@ public:
           play_(add<Button>(ButtonKind::Icon, L"", active_ ? "pause" : "play")),
           favorite_(add<Button>(ButtonKind::Icon, L"", favorite ? "heart-filled" : "heart")) {
         active_ = state.playbackIsRadio && state.nowPlayingTitle == title_->text();
-        play_->setTooltip(active_ ? L"On air" : L"Play station");
+        play_->setTooltip(active_ ? ot::core::trW(L"On air") : ot::core::trW(L"Play station"));
         play_->setActive(active_);
         play_->onClick = [this] { state_->requestPlayRadioIndex = index_; };
-        favorite_->setTooltip(favorite ? L"Remove from favorites" : L"Favorite station");
+        favorite_->setTooltip(favorite ? ot::core::trW(L"Remove from favorites") : ot::core::trW(L"Favorite station"));
         favorite_->setActive(favorite);
         favorite_->onClick = [this] { state_->requestToggleRadioFavoriteIndex = index_; };
     }
@@ -436,15 +437,15 @@ public:
     SavedStationCard(ShellState& state, SavedStationMixUiState station)
         : state_(&state), station_(std::move(station)),
           title_(add<Label>(station_.name, gfx::type::sectionTitle)),
-          summary_(add<Label>(L"")), play_(add<Button>(ButtonKind::Primary, L"Generate and queue")),
-          edit_(add<Button>(ButtonKind::Secondary, L"Edit station")) {
+          summary_(add<Label>(L"")), play_(add<Button>(ButtonKind::Primary, ot::core::trW(L"Generate and queue"))),
+          edit_(add<Button>(ButtonKind::Secondary, ot::core::trW(L"Edit station"))) {
         std::wstring seeds;
         for (const auto& seed : station_.seeds) {
             if (seed.name.empty()) continue;
             if (!seeds.empty()) seeds += L" · ";
             seeds += seed.name;
         }
-        summary_->setText(seeds.empty() ? L"ListenBrainz station" : seeds);
+        summary_->setText(seeds.empty() ? ot::core::trW(L"ListenBrainz station") : seeds);
         play_->onClick = [this] { openStationMix(*state_, station_, Route::Radio, true); };
         edit_->onClick = [this] { openStationMix(*state_, station_, Route::Radio, false); };
     }
@@ -520,24 +521,24 @@ public:
             state_->smartListOperator = operators[next];
         };
         buttons_.push_back(op);
-        auto* allGroup = add<Button>(ButtonKind::Secondary, L"Add All group");
+        auto* allGroup = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Add All group"));
         allGroup->onClick = [this] {
             state_->smartListAnyGroup = false;
             state_->requestSmartListToggleGroup = true;
         };
         buttons_.push_back(allGroup);
-        auto* anyGroup = add<Button>(ButtonKind::Secondary, L"Add Any group");
+        auto* anyGroup = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Add Any group"));
         anyGroup->onClick = [this] {
             state_->smartListAnyGroup = true;
             state_->requestSmartListToggleGroup = true;
         };
         buttons_.push_back(anyGroup);
-        auto* addRule = add<Button>(ButtonKind::Primary, L"Add rule");
+        auto* addRule = add<Button>(ButtonKind::Primary, ot::core::trW(L"Add rule"));
         addRule->onClick = [this] {
             if (state_->smartListSelectedIndex >= 0) state_->requestSmartListAddRule = true;
         };
         buttons_.push_back(addRule);
-        auto* remove = add<Button>(ButtonKind::Secondary, L"Delete list");
+        auto* remove = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Delete list"));
         remove->setDestructive(true);
         remove->setEnabled(state.smartListSelectedIndex >= 0);
         remove->onClick = [this] { if (state_->smartListSelectedIndex >= 0) state_->requestSmartListDelete = true; };
@@ -567,9 +568,9 @@ private:
 
 void addSmartListEditor(PaneCard& pane, ShellState& state) {
     auto& content = pane.content();
-    content.add<Label>(L"Rule editor", gfx::type::sectionTitle);
+    content.add<Label>(ot::core::trW(L"Rule editor"), gfx::type::sectionTitle);
     if (state.smartListSelectedIndex < 0 || state.smartListSelectedIndex >= static_cast<int>(state.smartRuleLists.size())) {
-        content.add<Label>(L"Choose a rule list or create one to edit its conditions and preview matching tracks.",
+        content.add<Label>(ot::core::trW(L"Choose a rule list or create one to edit its conditions and preview matching tracks."),
                            gfx::type::secondary, Tone::Tertiary);
         return;
     }
@@ -589,11 +590,11 @@ void addSmartListEditor(PaneCard& pane, ShellState& state) {
     };
     content.add<SmartListRuleControls>(state);
     if (list.groups.empty() && list.rules.empty()) {
-        content.add<Label>(L"Add an All or Any group, then add a rule. Results update from your listening history.",
+        content.add<Label>(ot::core::trW(L"Add an All or Any group, then add a rule. Results update from your listening history."),
                            gfx::type::secondary, Tone::Tertiary);
     }
     for (const auto& group : list.groups) {
-        content.add<Label>(group.matchAny ? L"ANY OF THESE" : L"ALL OF THESE", gfx::type::monoLabel, Tone::Accent);
+        content.add<Label>(group.matchAny ? ot::core::trW(L"ANY OF THESE") : ot::core::trW(L"ALL OF THESE"), gfx::type::monoLabel, Tone::Accent);
         for (const auto& rule : group.rules) {
             const std::string text = rule.field + "  " + rule.op + "  " + rule.value1;
             content.add<Label>(core::toWide(text), gfx::type::secondary, Tone::Secondary);
@@ -611,24 +612,24 @@ void addSmartListEditor(PaneCard& pane, ShellState& state) {
         content.add<Label>(core::toWide(track.title + "  ·  " + track.artist), gfx::type::secondary, Tone::Secondary);
     }
     if (state.smartListResults.empty())
-        content.add<Label>(L"No tracks currently match these rules.", gfx::type::secondary, Tone::Tertiary);
+        content.add<Label>(ot::core::trW(L"No tracks currently match these rules."), gfx::type::secondary, Tone::Tertiary);
     if (!state.smartListStatus.empty()) content.add<Label>(state.smartListStatus, gfx::type::caption, Tone::Tertiary);
 }
 
 } // namespace
 
 void populateRadioPage(Column& body, ShellState& state) {
-    body.add<Label>(L"LIVE RADIO \u00B7 RADIO-BROWSER.INFO", gfx::type::monoLabel, Tone::Tertiary);
-    auto* heading = body.add<Label>(L"Radio", gfx::type::displayM.withSize(40));
+    body.add<Label>(ot::core::trW(L"LIVE RADIO \u00B7 RADIO-BROWSER.INFO"), gfx::type::monoLabel, Tone::Tertiary);
+    auto* heading = body.add<Label>(ot::core::trW(L"Radio"), gfx::type::displayM.withSize(40));
     heading->setWrap(false);
 
     if (state.playbackIsRadio)
         body.add<Label>(L"ON AIR  ·  " + state.nowPlayingTitle, gfx::type::monoLabel, Tone::Accent);
-    if (!state.savedStationMixes.empty()) body.add<Label>(L"Your stations", gfx::type::sectionTitle);
+    if (!state.savedStationMixes.empty()) body.add<Label>(ot::core::trW(L"Your stations"), gfx::type::sectionTitle);
     auto* createMix = body.add<Grid>(176.0f, 10.0f, [](float) { return 42.0f; });
-    auto* create = createMix->add<Button>(ButtonKind::Primary, L"Create custom station");
+    auto* create = createMix->add<Button>(ButtonKind::Primary, ot::core::trW(L"Create custom station"));
     create->onClick = [&state] { startNewStationMix(state, Route::Radio); };
-    auto* openSmartLists = createMix->add<Button>(ButtonKind::Secondary, L"Smart Lists");
+    auto* openSmartLists = createMix->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Smart Lists"));
     openSmartLists->onClick = [&state] { state.route = Route::SmartLists; };
 
     if (!state.savedStationMixes.empty()) {
@@ -637,7 +638,7 @@ void populateRadioPage(Column& body, ShellState& state) {
         for (std::size_t i = 0; i < count; ++i) mixes->add<SavedStationCard>(state, state.savedStationMixes[i]);
     }
 
-    body.add<Label>(L"Discover live radio", gfx::type::sectionTitle);
+    body.add<Label>(ot::core::trW(L"Discover live radio"), gfx::type::sectionTitle);
     auto* search = body.add<TextBox>(TextBox::Look::Search, L"Search stations by name");
     search->setTooltip(L"radio.search");
     search->setConfig({128, false, false, false, false});
@@ -648,13 +649,13 @@ void populateRadioPage(Column& body, ShellState& state) {
     search->onSubmit = [&state](const std::wstring&) { requestRadioSearch(state); };
 
     auto* controls = body.add<Grid>(142.0f, 8.0f, [](float) { return 38.0f; });
-    auto* searchButton = controls->add<Button>(ButtonKind::Primary, L"Search stations");
+    auto* searchButton = controls->add<Button>(ButtonKind::Primary, ot::core::trW(L"Search stations"));
     searchButton->setEnabled(!state.radioLoading);
     searchButton->onClick = [&state] { requestRadioSearch(state); };
     auto* country = controls->add<Button>(ButtonKind::Secondary, radioCountryLabel(state));
     country->setDropdown(true);
     country->onClick = [&state] { openShellOverlay(state, ShellOverlayId::RadioCountryMenu); };
-    auto* custom = controls->add<Button>(ButtonKind::Secondary, L"Add custom stream");
+    auto* custom = controls->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Add custom stream"));
     custom->onClick = [&state] {
         state.radioCustomNameFocused = true;
         state.radioCustomUrlFocused = false;
@@ -679,13 +680,13 @@ void populateRadioPage(Column& body, ShellState& state) {
         };
     }
 
-    body.add<Label>(L"Browse by genre", gfx::type::sectionTitle);
+    body.add<Label>(ot::core::trW(L"Browse by genre"), gfx::type::sectionTitle);
     body.add<RadioGenreGrid>(state);
     const auto& stations = state.radioTab == RadioTab::Favorites ? state.radioFavorites :
                            state.radioTab == RadioTab::Recent ? state.radioRecent : state.radioStations;
     if (!state.radioSearchStatus.empty()) body.add<Label>(state.radioSearchStatus, gfx::type::caption, Tone::Tertiary);
     if (state.radioLoading) {
-        body.add<Label>(L"Loading stations…", gfx::type::secondary, Tone::Tertiary);
+        body.add<Label>(ot::core::trW(L"Loading stations…"), gfx::type::secondary, Tone::Tertiary);
     } else if (stations.empty()) {
         const std::wstring empty = state.radioTab == RadioTab::Favorites ? L"Your favorites will appear here." :
             state.radioTab == RadioTab::Recent ? L"Stations you play will appear here." :
@@ -705,7 +706,7 @@ void populateRadioPage(Column& body, ShellState& state) {
         }
     }
     if (state.radioTab == RadioTab::Discover && state.radioHasMore) {
-        auto* more = body.add<Button>(ButtonKind::Secondary, L"Load more stations");
+        auto* more = body.add<Button>(ButtonKind::Secondary, ot::core::trW(L"Load more stations"));
         more->setRect({0.0f, 0.0f, 0.0f, 40.0f});
         more->setEnabled(!state.radioLoading);
         more->onClick = [&state] { if (!state.radioLoading) state.requestRadioLoadMore = true; };
@@ -714,14 +715,14 @@ void populateRadioPage(Column& body, ShellState& state) {
 
 void populateStationMixPage(Column& body, ShellState& state) {
     auto* back = body.add<Button>(ButtonKind::Ghost,
-        state.stationMixBackRoute == Route::SmartLists ? L"Back to Smart Lists" : L"Back to Radio");
+        state.stationMixBackRoute == Route::SmartLists ? L"Back to Smart Lists" : ot::core::trW(L"Back to Radio"));
     back->setRect({0.0f, 0.0f, 0.0f, 36.0f});
     back->onClick = [&state] { setBackRoute(state, state.stationMixBackRoute); };
-    body.add<Label>(state.stationMixDraft.id.empty() ? L"Create a Station Mix" : L"Edit Station Mix", gfx::type::title);
-    body.add<Label>(L"Build a ListenBrainz station from up to five seeds, then queue its resolved tracks.",
+    body.add<Label>(state.stationMixDraft.id.empty() ? ot::core::trW(L"Create a Station Mix") : ot::core::trW(L"Edit Station Mix"), gfx::type::title);
+    body.add<Label>(ot::core::trW(L"Build a ListenBrainz station from up to five seeds, then queue its resolved tracks."),
                     gfx::type::secondary, Tone::Tertiary);
 
-    body.add<Label>(L"Station name", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Station name"), gfx::type::monoLabel, Tone::Tertiary);
     auto* name = body.add<TextBox>(TextBox::Look::Field, L"Name this station");
     name->setTooltip(L"stationmix.name");
     name->setConfig({80, false, false, false, false});
@@ -730,7 +731,7 @@ void populateStationMixPage(Column& body, ShellState& state) {
     name->onFocus = [&state] { state.stationMixNameFocused = true; };
     name->onBlur = [&state] { state.stationMixNameFocused = false; };
 
-    body.add<Label>(L"Find an artist or track", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Find an artist or track"), gfx::type::monoLabel, Tone::Tertiary);
     auto* artistSearch = body.add<Grid>(180.0f, 8.0f, [](float) { return 40.0f; });
     auto* artist = artistSearch->add<TextBox>(TextBox::Look::Search, L"Artist or song name");
     artist->setTooltip(L"stationmix.artist");
@@ -748,13 +749,13 @@ void populateStationMixPage(Column& body, ShellState& state) {
             state.requestStationMixSearch = true;
     };
     auto* find = artistSearch->add<Button>(ButtonKind::Primary,
-        state.stationMixSearchLoading ? L"Searching…" : L"Find");
+        state.stationMixSearchLoading ? ot::core::trW(L"Searching…") : ot::core::trW(L"Find"));
     find->setEnabled(!state.stationMixSearchLoading);
     find->onClick = [&state] {
         if (!state.stationMixArtist.empty() && !state.stationMixSearchLoading)
             state.requestStationMixSearch = true;
     };
-    if (state.stationMixSearchLoading) body.add<Label>(L"Searching YouTube Music…", gfx::type::caption, Tone::Tertiary);
+    if (state.stationMixSearchLoading) body.add<Label>(ot::core::trW(L"Searching YouTube Music…"), gfx::type::caption, Tone::Tertiary);
     for (std::size_t i = 0; i < state.stationMixSearchResults.size() && i < 8; ++i) {
         const auto seed = state.stationMixSearchResults[i];
         auto* result = body.add<Button>(ButtonKind::Ghost,
@@ -780,7 +781,7 @@ void populateStationMixPage(Column& body, ShellState& state) {
         };
     }
 
-    body.add<Label>(L"Tags", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Tags"), gfx::type::monoLabel, Tone::Tertiary);
     auto* tags = body.add<TextBox>(TextBox::Look::Field, L"Tags separated by commas");
     tags->setTooltip(L"stationmix.tags");
     tags->setConfig({180, false, false, false, false});
@@ -791,7 +792,7 @@ void populateStationMixPage(Column& body, ShellState& state) {
     };
     tags->onFocus = [&state] { state.stationMixTagsFocused = true; };
     tags->onBlur = [&state] { state.stationMixTagsFocused = false; };
-    body.add<Label>(L"Genres", gfx::type::caption, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Genres"), gfx::type::caption, Tone::Tertiary);
     auto* genres = body.add<Grid>(88.0f, 6.0f, [](float) { return 32.0f; });
     for (const auto genre : kStationGenres) {
         auto* chip = genres->add<Button>(ButtonKind::Chip, std::wstring(genre));
@@ -801,7 +802,7 @@ void populateStationMixPage(Column& body, ShellState& state) {
         }));
         chip->onClick = [&state, genre] { toggleTag(state, 2, genre); };
     }
-    body.add<Label>(L"Moods", gfx::type::caption, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Moods"), gfx::type::caption, Tone::Tertiary);
     auto* moods = body.add<Grid>(88.0f, 6.0f, [](float) { return 32.0f; });
     for (const auto mood : kStationMoods) {
         auto* chip = moods->add<Button>(ButtonKind::Chip, std::wstring(mood));
@@ -820,7 +821,7 @@ void populateStationMixPage(Column& body, ShellState& state) {
         remove->onClick = [&state, seed] { removeSeed(state, seed); };
     }
 
-    body.add<Label>(L"Familiar  ↔  Discovery", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Familiar  ↔  Discovery"), gfx::type::monoLabel, Tone::Tertiary);
     auto* discoveryValue = body.add<Label>(std::to_wstring(state.stationMixDiscovery) + L"% discovery",
                                             gfx::type::secondary, Tone::Secondary);
     auto* slider = body.add<Slider>(Slider::Look::Plain);
@@ -834,7 +835,7 @@ void populateStationMixPage(Column& body, ShellState& state) {
     slider->onScrub = updateDiscovery;
     slider->onCommit = updateDiscovery;
 
-    body.add<Label>(L"Era range", gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"Era range"), gfx::type::monoLabel, Tone::Tertiary);
     auto* eraFrom = body.add<TextBox>(TextBox::Look::Field, L"From year");
     eraFrom->setTooltip(L"stationmix.era-from");
     eraFrom->setConfig({4, true, false, false, false});
@@ -857,23 +858,23 @@ void populateStationMixPage(Column& body, ShellState& state) {
     };
 
     auto* actions = body.add<Grid>(146.0f, 8.0f, [](float) { return 40.0f; });
-    auto* generate = actions->add<Button>(ButtonKind::Primary, state.stationMixLoading ? L"Generating…" : L"Generate station");
+    auto* generate = actions->add<Button>(ButtonKind::Primary, state.stationMixLoading ? ot::core::trW(L"Generating…") : ot::core::trW(L"Generate station"));
     generate->setEnabled(!state.stationMixLoading);
     generate->onClick = [&state] { if (!state.stationMixLoading) state.requestStationMixGenerate = true; };
-    auto* save = actions->add<Button>(ButtonKind::Secondary, L"Save station");
+    auto* save = actions->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Save station"));
     save->onClick = [&state] { state.requestSaveStationMix = true; };
     if (!state.stationMixDraft.id.empty()) {
-        auto* remove = actions->add<Button>(ButtonKind::Secondary, L"Delete station");
+        auto* remove = actions->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Delete station"));
         remove->setDestructive(true);
         remove->onClick = [&state] { state.requestDeleteStationMix = true; };
     }
-    auto* queue = actions->add<Button>(ButtonKind::Secondary, L"Queue generated tracks");
+    auto* queue = actions->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Queue generated tracks"));
     queue->setEnabled(!state.stationMixRecordings.empty() && !state.stationMixLoading);
     queue->onClick = [&state] { if (!state.stationMixRecordings.empty()) state.requestStationMixQueue = true; };
 
     if (!state.stationMixStatus.empty()) body.add<Label>(state.stationMixStatus, gfx::type::caption, Tone::Tertiary);
     if (state.stationMixRecordings.empty()) {
-        body.add<Label>(state.stationMixLoading ? L"Resolving station tracks…" : L"Generated tracks will appear here.",
+        body.add<Label>(state.stationMixLoading ? ot::core::trW(L"Resolving station tracks…") : ot::core::trW(L"Generated tracks will appear here."),
                         gfx::type::secondary, Tone::Tertiary);
     } else {
         body.add<Label>(L"Generated tracks · " + std::to_wstring(state.stationMixRecordings.size()),
@@ -887,23 +888,23 @@ void populateStationMixPage(Column& body, ShellState& state) {
 }
 
 void populateSmartListsPage(Column& body, ShellState& state) {
-    auto* heading = body.add<Label>(L"Smart Lists & Rule Builder", gfx::type::title);
+    auto* heading = body.add<Label>(ot::core::trW(L"Smart Lists & Rule Builder"), gfx::type::title);
     heading->setWrap(false);
-    body.add<Label>(L"Build dynamic playlists from your listening history, saved tracks, downloads, and local library.",
+    body.add<Label>(ot::core::trW(L"Build dynamic playlists from your listening history, saved tracks, downloads, and local library."),
                     gfx::type::secondary, Tone::Tertiary);
 
     auto* nav = body.add<Grid>(150.0f, 8.0f, [](float) { return 38.0f; });
-    auto* back = nav->add<Button>(ButtonKind::Secondary, L"Back to Library");
+    auto* back = nav->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Back to Library"));
     back->onClick = [&state] {
         setBackRoute(state, Route::Library);
         state.smartListNameFocused = false;
         state.smartListValueFocused = false;
     };
-    auto* stationMix = nav->add<Button>(ButtonKind::Secondary, L"Station Mix");
+    auto* stationMix = nav->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Station Mix"));
     stationMix->onClick = [&state] { startNewStationMix(state, Route::SmartLists); };
-    auto* import = nav->add<Button>(ButtonKind::Secondary, L"Import JSON");
+    auto* import = nav->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Import JSON"));
     import->onClick = [&state] { state.requestSmartListImport = true; };
-    auto* exportButton = nav->add<Button>(ButtonKind::Secondary, L"Export JSON");
+    auto* exportButton = nav->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Export JSON"));
     exportButton->setEnabled(state.smartListSelectedIndex >= 0 && state.smartListSelectedIndex <
                         static_cast<int>(state.smartRuleLists.size()));
     exportButton->onClick = [&state] { state.requestSmartListExport = true; };
@@ -935,9 +936,9 @@ void populateSmartListsPage(Column& body, ShellState& state) {
 
     auto* split = body.add<AdaptiveSplit>();
     auto* lists = &split->left();
-    lists->content().add<Label>(L"Your rule lists", gfx::type::sectionTitle);
+    lists->content().add<Label>(ot::core::trW(L"Your rule lists"), gfx::type::sectionTitle);
     if (state.smartRuleLists.empty()) {
-        lists->content().add<Label>(L"Create a list to start building a dynamic playlist.",
+        lists->content().add<Label>(ot::core::trW(L"Create a list to start building a dynamic playlist."),
                                     gfx::type::secondary, Tone::Tertiary);
     }
     for (std::size_t i = 0; i < state.smartRuleLists.size(); ++i) {

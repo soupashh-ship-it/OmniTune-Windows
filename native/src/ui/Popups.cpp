@@ -1,5 +1,6 @@
 #include "ui/Popups.h"
 
+#include "core/I18n.h"
 #include "ui/Layout.h"
 #include "ui/TextBox.h"
 #include "ui/Tokens.h"
@@ -738,7 +739,7 @@ void Menu::paint(Canvas& c) {
             c.hline(p.box.left + kInset, p.box.right - kInset, sy, col.hairDefault);
         }
         if (p.rows.empty() && p.filter) {
-            c.text(L"No results", gfx::type::secondary, makeRect(p.view.left + kPadX, p.view.top, p.view.width() - 2 * kPadX, kItemH),
+            c.text(ot::core::trW(L"No results"), gfx::type::secondary, makeRect(p.view.left + kPadX, p.view.top, p.view.width() - 2 * kPadX, kItemH),
                    col.fgTertiary, gfx::VAlign::Center);
         } else {
             c.pushClip(p.view);

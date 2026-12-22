@@ -1,4 +1,6 @@
 #include "ui/StatsReleasesPage.h"
+#include "core/I18n.h"
+#include "core/Util.h"
 #include "core/WorldMap.h"
 
 #include "ui/Anim.h"
@@ -191,10 +193,10 @@ public:
         const Rect r = rect();
         c.fillRounded(r, radii().surface, colors().bgRaised);
         c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
-        c.text(L"Listening Hours Heatmap", gfx::type::sectionTitle,
+        c.text(ot::core::trW(L"Listening Hours Heatmap"), gfx::type::sectionTitle,
                {r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 31.0f},
                colors().fgPrimary, gfx::VAlign::Center);
-        c.text(L"Local time · Monday to Sunday", gfx::type::monoLabel,
+        c.text(ot::core::trW(L"Local time · Monday to Sunday"), gfx::type::monoLabel,
                {r.left + 16.0f, r.top + 32.0f, r.right - 16.0f, r.top + 48.0f},
                colors().fgTertiary, gfx::VAlign::Center);
 
@@ -329,7 +331,7 @@ public:
           rowCount_((std::min)(rows.size(), std::size_t{5})) {
         for (size_t i = 0; i < rowCount_; ++i)
             add<StatsRankRow>(state, rows[i], kind, i, rows.front().streams > 0 ? float(rows[i].streams)/rows.front().streams : 0);
-        if (!rowCount_) empty_ = add<Label>(L"No tagged plays in this period.", gfx::type::secondary, Tone::Tertiary);
+        if (!rowCount_) empty_ = add<Label>(ot::core::trW(L"No tagged plays in this period."), gfx::type::secondary, Tone::Tertiary);
         hitTestVisible = false;
     }
     float preferredHeight(float) override { return 82.f + static_cast<float>(rowCount_) * 44.f; }
@@ -405,10 +407,10 @@ private:
 class ImportButtons final : public Widget {
 public:
     explicit ImportButtons(ShellState& state) {
-        auto* importLastFm = add<Button>(ButtonKind::Secondary, L"Import Last.fm files");
+        auto* importLastFm = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Import Last.fm files"));
         auto* clearLastFm = add<Button>(ButtonKind::Secondary,
             L"Clear Last.fm · " + std::to_wstring(state.lastfmImportedCount));
-        auto* importListenBrainz = add<Button>(ButtonKind::Secondary, L"Import ListenBrainz files");
+        auto* importListenBrainz = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Import ListenBrainz files"));
         auto* clearListenBrainz = add<Button>(ButtonKind::Secondary,
             L"Clear ListenBrainz · " + std::to_wstring(state.listenBrainzImportedCount));
         clearLastFm->setEnabled(state.lastfmImportedCount > 0 && !state.analyticsImportBusy);
@@ -534,10 +536,10 @@ public:
         c.fillRounded(card, radii().surface, colors().bgRaised);
         c.strokeRounded(card.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
         if (state_->yearReviewSlides.empty()) {
-            c.text(L"No listening history for a Year Review yet.", gfx::type::title,
+            c.text(ot::core::trW(L"No listening history for a Year Review yet."), gfx::type::title,
                    {card.left + 32.0f, card.top + 78.0f, card.right - 32.0f, card.top + 118.0f},
                    colors().fgPrimary, gfx::VAlign::Center, gfx::TextAlign::Center);
-            c.text(L"Play music or import a Last.fm / ListenBrainz history file from Library.", gfx::type::secondary,
+            c.text(ot::core::trW(L"Play music or import a Last.fm / ListenBrainz history file from Library."), gfx::type::secondary,
                    {card.left + 32.0f, card.top + 130.0f, card.right - 32.0f, card.top + 170.0f},
                    colors().fgSecondary, gfx::VAlign::Center, gfx::TextAlign::Center);
             return;
@@ -592,14 +594,14 @@ private:
 class YearReviewRoutePage final : public Widget {
 public:
     YearReviewRoutePage(ShellState& state) : state_(&state) {
-        title_ = add<Label>(L"Your Year in Music", gfx::type::displayS.withSize(30.0f));
+        title_ = add<Label>(ot::core::trW(L"Your Year in Music"), gfx::type::displayS.withSize(30.0f));
         subtitle_ = add<Label>(yearLabel(), gfx::type::secondary, Tone::Secondary);
         card_ = add<YearReviewCard>(state);
-        back_ = add<Button>(ButtonKind::Ghost, L"Back to Library");
-        previous_ = add<Button>(ButtonKind::Secondary, L"Previous");
-        next_ = add<Button>(ButtonKind::Primary, L"Next");
-        local_ = add<Button>(ButtonKind::Secondary, L"Save local list");
-        spotify_ = add<Button>(ButtonKind::Secondary, state.yearReviewExportBusy ? L"Saving…" : L"Spotify");
+        back_ = add<Button>(ButtonKind::Ghost, ot::core::trW(L"Back to Library"));
+        previous_ = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Previous"));
+        next_ = add<Button>(ButtonKind::Primary, ot::core::trW(L"Next"));
+        local_ = add<Button>(ButtonKind::Secondary, ot::core::trW(L"Save local list"));
+        spotify_ = add<Button>(ButtonKind::Secondary, state.yearReviewExportBusy ? ot::core::trW(L"Saving…") : L"Spotify");
         status_ = add<Label>(state.yearReviewStatus, gfx::type::caption, Tone::Tertiary);
         back_->onClick = [&state] { goBack(state); };
         previous_->onClick = [&state] { moveSlide(state, -1); };
@@ -683,10 +685,10 @@ public:
         const Rect r = rect();
         c.fillRounded(r, radii().surface, colors().bgRaised);
         c.strokeRounded(r.inset(0.5f, 0.5f), radii().surface, colors().hairDefault);
-        c.text(L"Artist World Map", gfx::type::sectionTitle,
+        c.text(ot::core::trW(L"Artist World Map"), gfx::type::sectionTitle,
                {r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 32.0f},
                colors().fgPrimary, gfx::VAlign::Center);
-        c.text(L"Equal Earth projection · Click a country marker to discover artists", gfx::type::monoLabel,
+        c.text(ot::core::trW(L"Equal Earth projection · Click a country marker to discover artists"), gfx::type::monoLabel,
                {r.left + 16.0f, r.top + 32.0f, r.right - 16.0f, r.top + 48.0f},
                colors().fgTertiary, gfx::VAlign::Center);
 
@@ -723,13 +725,14 @@ public:
                    colors().bgBase, gfx::VAlign::Center, gfx::TextAlign::Center);
         }
 
-        std::wstring footer = L"Play or import music to map artist origins across the globe.";
+        std::wstring footer = ot::core::trW(L"Play or import music to map artist origins across the globe.");
         if (!state_->worldMapCountries.empty()) {
             const auto* shown = &state_->worldMapCountries.front();
             for (const auto& item : state_->worldMapCountries) {
                 if (item.code == state_->selectedWorldMapCountryCode) { shown = &item; break; }
             }
-            footer = shown->name + L" (" + std::to_wstring(shown->playCount) + L" plays)";
+            footer = ot::core::I18n::countryName(ot::core::I18n::get().current(), shown->code, ot::core::toUtf8(shown->name)) +
+                     L" (" + std::to_wstring(shown->playCount) + L" " + ot::core::trW(L"plays") + L")";
             if (!shown->topArtists.empty()) footer += L"  ·  Top: " + shown->topArtists;
         }
         c.text(footer, gfx::type::secondary,
@@ -762,9 +765,9 @@ private:
 } // namespace
 
 void populateListeningStatsPage(Column& body, ShellState& state) {
-    body.add<Label>(L"LISTENING STATS · YEAR IN REVIEW · HEATMAP · IMPORTS",
+    body.add<Label>(ot::core::trW(L"LISTENING STATS · YEAR IN REVIEW · HEATMAP · IMPORTS"),
                     gfx::type::monoLabel, Tone::Tertiary);
-    body.add<Label>(L"Listening Stats", gfx::type::displayS.withSize(36.0f));
+    body.add<Label>(ot::core::trW(L"Listening Stats"), gfx::type::displayS.withSize(36.0f));
 
     body.add<RangeStrip>(state);
 
@@ -783,7 +786,7 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
     tiles->add<MetricCard>(L"DISTINCT ARTISTS", std::to_wstring(stats.distinctArtists));
 
     if (stats.streams == 0)
-        body.add<Label>(L"No plays in this period. Import listening history or choose a longer period.",
+        body.add<Label>(ot::core::trW(L"No plays in this period. Import listening history or choose a longer period."),
                         gfx::type::secondary, Tone::Tertiary)->setWrap(true, 2);
     if (stats.streams > 0) {
         body.add<StatsHeatmap>(state);
@@ -793,18 +796,18 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
     {
         auto* yrRow = body.add<Box>();
         yrRow->onPreferredHeight = [](float) { return 40.0f; };
-        auto* yearReview = yrRow->add<Button>(ButtonKind::Secondary, L"Open Year Review \u2192");
+        auto* yearReview = yrRow->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Open Year Review \u2192"));
         yearReview->onClick = [&state] { state.requestOpenYearReview = true; };
         yrRow->onLayout = [yearReview](Box& b) {
             const float bw = (std::min)(b.rect().width(), (std::max)(180.0f, yearReview->naturalWidth() + 24.0f));
             yearReview->setRect({0.0f, 0.0f, bw, 38.0f});
         };
     }
-    body.add<Label>(L"History sources", gfx::type::sectionTitle);
+    body.add<Label>(ot::core::trW(L"History sources"), gfx::type::sectionTitle);
     body.add<ImportButtons>(state);
 
     if (!state.libraryHistory.empty()) {
-        body.add<Label>(L"Recent Plays", gfx::type::sectionTitle);
+        body.add<Label>(ot::core::trW(L"Recent Plays"), gfx::type::sectionTitle);
         const std::size_t count = (std::min)(state.libraryHistory.size(), std::size_t{8});
         for (std::size_t i = 0; i < count; ++i) {
             const auto& item = state.libraryHistory[state.libraryHistory.size() - 1 - i];
@@ -822,8 +825,8 @@ void populateListeningStatsPage(Column& body, ShellState& state) {
 }
 
 void populateNewReleasesPage(Column& body, ShellState& state) {
-    body.add<Label>(L"NEW RELEASES · SPOTIFY & OPEN CATALOG", gfx::type::monoLabel, Tone::Tertiary);
-    body.add<Label>(L"New Releases", gfx::type::displayS.withSize(40.0f));
+    body.add<Label>(ot::core::trW(L"NEW RELEASES · SPOTIFY & OPEN CATALOG"), gfx::type::monoLabel, Tone::Tertiary);
+    body.add<Label>(ot::core::trW(L"New Releases"), gfx::type::displayS.withSize(40.0f));
     if (state.newReleases.empty()) {
         if (state.newReleasesLoading) body.add<Spinner>(20.0f);
         const std::wstring message = state.newReleasesLoading ? L"Finding new releases…"
@@ -835,7 +838,7 @@ void populateNewReleasesPage(Column& body, ShellState& state) {
     }
     if (state.newReleasesLoading || !state.newReleasesStatus.empty()) {
         if (state.newReleasesLoading) body.add<Spinner>(16.0f);
-        body.add<Label>(state.newReleasesStatus.empty() ? L"Refreshing releases…" : state.newReleasesStatus,
+        body.add<Label>(state.newReleasesStatus.empty() ? ot::core::trW(L"Refreshing releases…") : state.newReleasesStatus,
                         gfx::type::caption, Tone::Tertiary)->setWrap(true, 2);
     }
 

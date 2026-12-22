@@ -1,5 +1,6 @@
 #include "ui/SettingsStudioPages.h"
 
+#include "core/I18n.h"
 #include "gfx/Corners.h"
 #include "gfx/Theme.h"
 #include "core/CustomTheme.h"
@@ -1043,11 +1044,11 @@ public:
             c.text(tip, gfx::type::monoMeta, {bubble.left + 6.0f, bubble.top + 2.0f, bubble.right - 4.0f, bubble.bottom - 2.0f},
                    colors().fgPrimary, gfx::VAlign::Center);
         }
-        c.text(L"+12 dB", gfx::type::monoMeta, {r.left + 12, r.top + 6, r.left + 78, r.top + 22},
+        c.text(ot::core::trW(L"+12 dB"), gfx::type::monoMeta, {r.left + 12, r.top + 6, r.left + 78, r.top + 22},
                colors().fgTertiary);
-        c.text(L"Drag nodes · Double-click to reset", gfx::type::caption,
+        c.text(ot::core::trW(L"Drag nodes · Double-click to reset"), gfx::type::caption,
                {r.right - 220, r.top + 6, r.right - 12, r.top + 22}, colors().fgTertiary);
-        c.text(L"-12 dB", gfx::type::monoMeta, {r.left + 12, r.bottom - 34, r.left + 78, r.bottom - 18},
+        c.text(ot::core::trW(L"-12 dB"), gfx::type::monoMeta, {r.left + 12, r.bottom - 34, r.left + 78, r.bottom - 18},
                colors().fgTertiary);
     }
 
@@ -1188,7 +1189,7 @@ public:
             const Rect empty{r.left, r.top, r.right, r.top + 84};
             c.fillRounded(empty, radii().surface, colors().bgRaised);
             c.strokeRounded(empty.inset(0.5f, 0.5f), radii().surface, colors().hairDefault, 1.0f);
-            c.text(L"No timed lines yet. Paste text, align the clipboard, or fetch online lyrics.",
+            c.text(ot::core::trW(L"No timed lines yet. Paste text, align the clipboard, or fetch online lyrics."),
                    gfx::type::body, {r.left + 16, r.top + 12, r.right - 16, r.top + 70},
                    colors().fgSecondary, gfx::VAlign::Center);
             return;
@@ -1247,11 +1248,11 @@ class SettingsHeader final : public Widget {
 public:
     SettingsHeader(ShellState& state, std::function<void()> layoutChanged)
         : state_(&state), layoutChanged_(std::move(layoutChanged)),
-          title_(add<Label>(L"Settings", gfx::type::displayM.withSize(38.0f), Tone::Primary)),
-          detail_(add<Label>(L"Tune playback, services, devices and appearance.", gfx::type::secondary, Tone::Secondary)),
+          title_(add<Label>(ot::core::trW(L"Settings"), gfx::type::displayM.withSize(38.0f), Tone::Primary)),
+          detail_(add<Label>(ot::core::trW(L"Tune playback, services, devices and appearance."), gfx::type::secondary, Tone::Secondary)),
           search_(add<TextBox>(TextBox::Look::Search, L"Search settings")),
-          expand_(add<Button>(ButtonKind::Link, L"Expand all")),
-          collapse_(add<Button>(ButtonKind::Link, L"Collapse all")) {
+          expand_(add<Button>(ButtonKind::Link, ot::core::trW(L"Expand all"))),
+          collapse_(add<Button>(ButtonKind::Link, ot::core::trW(L"Collapse all"))) {
         hitTestVisible = false;
         setTooltip(L"settings.header");
         search_->setConfig({128, false, false, false, false});
@@ -1323,8 +1324,8 @@ private:
 class VolumeRow final : public Widget {
 public:
     explicit VolumeRow(ShellState& state)
-        : state_(&state), title_(add<Label>(L"Playback volume", gfx::type::body, Tone::Primary)),
-          detail_(add<Label>(L"Adjust the system playback level.", gfx::type::secondary, Tone::Secondary)),
+        : state_(&state), title_(add<Label>(ot::core::trW(L"Playback volume"), gfx::type::body, Tone::Primary)),
+          detail_(add<Label>(ot::core::trW(L"Adjust the system playback level."), gfx::type::secondary, Tone::Secondary)),
           slider_(add<Slider>(Slider::Look::Volume)), value_(add<Label>(L"70%", gfx::type::monoDuration, Tone::Secondary)) {
         hitTestVisible = false;
         value_->setAlign(gfx::TextAlign::Right);
@@ -1504,77 +1505,77 @@ struct SettingsStudioPage::Impl {
             page->contentChanged();
         });
 
-        auto* general = addCard(10, "laptop", L"General / Startup & Tray",
-                                L"Startup, system tray, taskbar progress, notifications and language",
-                                L"startup tray mini player windows mono taskbar notifications language");
-        addToggle(general->body(), L"Start with Windows", L"Launch OmniTune automatically when signing in to Windows.",
+        auto* general = addCard(10, "laptop", ot::core::trW(L"General / Startup & Tray"),
+                                ot::core::trW(L"Startup, system tray, taskbar progress, notifications and language"),
+                                ot::core::trW(L"startup tray mini player windows mono taskbar notifications language"));
+        addToggle(general->body(), ot::core::trW(L"Start with Windows"), ot::core::trW(L"Launch OmniTune automatically when signing in to Windows."),
                   "settings.start-with-windows", [this] { return state->startWithWindows; }, [this](bool value) {
             state->startWithWindows = value; state->requestStartupSettingsChange = true;
         });
-        addToggle(general->body(), L"Start in tray", L"Keep the main window hidden when launching.",
+        addToggle(general->body(), ot::core::trW(L"Start in tray"), ot::core::trW(L"Keep the main window hidden when launching."),
                   "settings.start-in-tray", [this] { return state->startInTray; }, [this](bool value) {
             state->startInTray = value; state->requestStartupSettingsChange = true;
         });
-        addToggle(general->body(), L"Close to tray", L"Keep playback running when the main window closes.",
+        addToggle(general->body(), ot::core::trW(L"Close to tray"), ot::core::trW(L"Keep playback running when the main window closes."),
                   "settings.close-to-tray", [this] { return state->closeToTray; }, [this](bool value) {
             state->closeToTray = value; state->requestStartupSettingsChange = true;
         });
-        addToggle(general->body(), L"Monochrome tray icon", L"Use a monochrome system tray icon matching the Windows taskbar.",
+        addToggle(general->body(), ot::core::trW(L"Monochrome tray icon"), ot::core::trW(L"Use a monochrome system tray icon matching the Windows taskbar."),
                   "settings.tray-mono", [this] { return state->trayIconMono; }, [this](bool value) {
             state->trayIconMono = value; state->requestStartupSettingsChange = true;
         });
-        addToggle(general->body(), L"Taskbar progress", L"Display playback progress on the Windows taskbar button.",
+        addToggle(general->body(), ot::core::trW(L"Taskbar progress"), ot::core::trW(L"Display playback progress on the Windows taskbar button."),
                   "settings.taskbar-progress", [this] { return state->taskbarProgressEnabled; }, [this](bool value) {
             state->taskbarProgressEnabled = value; state->requestStartupSettingsChange = true;
         });
-        addToggle(general->body(), L"Song change notifications", L"Show a subtle toast notification when the playing track changes.",
+        addToggle(general->body(), ot::core::trW(L"Song change notifications"), ot::core::trW(L"Show a subtle toast notification when the playing track changes."),
                   "settings.song-notifications", [this] { return state->songNotificationsEnabled; }, [this](bool value) {
             state->songNotificationsEnabled = value; state->requestStartupSettingsChange = true;
         });
-        addAction(general->body(), L"Mini player", L"Open the separate compact player window.", L"Open mini player",
+        addAction(general->body(), ot::core::trW(L"Mini player"), ot::core::trW(L"Open the separate compact player window."), ot::core::trW(L"Open mini player"),
                   "settings.mini-player", [this] { state->requestMiniPlayer = true; });
-        addAction(general->body(), L"Language", L"Choose the interface language (12 languages including Simplified Chinese).", L"System",
+        addAction(general->body(), ot::core::trW(L"Language"), ot::core::trW(L"Choose the interface language (12 languages including Simplified Chinese)."), L"System",
                   "settings.language", [this] {
             static constexpr std::array<std::string_view, 13> kLangs{
                 "", "en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko", "zh"};
             const auto it = std::find(kLangs.begin(), kLangs.end(), state->languageCode);
             const std::size_t next = it == kLangs.end() ? 1 : (static_cast<std::size_t>(it - kLangs.begin()) + 1) % kLangs.size();
             state->languageCode = std::string(kLangs[next]);
-            state->languageRestartRequired = true;
+            state->languageRestartRequired = false;
             state->requestLanguageChange = true;
         }, [this] {
             if (state->languageCode.empty()) return std::wstring(L"System");
-            if (state->languageCode == "zh") return std::wstring(L"简体中文 (zh)");
-            if (state->languageCode == "ja") return std::wstring(L"日本語 (ja)");
-            if (state->languageCode == "ko") return std::wstring(L"한국어 (ko)");
-            if (state->languageCode == "tr") return std::wstring(L"Türkçe (tr)");
+            if (state->languageCode == "zh") return std::wstring(ot::core::trW(L"简体中文 (zh)"));
+            if (state->languageCode == "ja") return std::wstring(ot::core::trW(L"日本語 (ja)"));
+            if (state->languageCode == "ko") return std::wstring(ot::core::trW(L"한국어 (ko)"));
+            if (state->languageCode == "tr") return std::wstring(ot::core::trW(L"Türkçe (tr)"));
             return ot::core::toWide(state->languageCode);
         });
         auto* langRestart = general->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
         dynamicLabels.emplace_back(langRestart, [this] {
-            return state->languageRestartRequired ? std::wstring(L"Restart required to fully apply the new language.") : std::wstring{};
+            return state->languageRestartRequired ? std::wstring(ot::core::trW(L"Restart required to fully apply the new language.")) : std::wstring{};
         });
         dynamicVisibility.emplace_back(langRestart, [this] { return state->languageRestartRequired; });
-        auto* appearance = addCard(11, "palette", L"Appearance & Motion",
-                                   L"Theme Studio, accent, UI scale, motion and backdrop",
-                                   L"theme accent animation reduced motion custom colors wcag corner radius wave edge light scale zoom compact mica");
-        addToggle(appearance->body(), L"Reduced motion", L"Limit decorative movement and page transitions.",
+        auto* appearance = addCard(11, "palette", ot::core::trW(L"Appearance & Motion"),
+                                   ot::core::trW(L"Theme Studio, accent, UI scale, motion and backdrop"),
+                                   ot::core::trW(L"theme accent animation reduced motion custom colors wcag corner radius wave edge light scale zoom compact mica"));
+        addToggle(appearance->body(), ot::core::trW(L"Reduced motion"), ot::core::trW(L"Limit decorative movement and page transitions."),
                   "settings.reduce-motion", [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
         });
-        addToggle(appearance->body(), L"Wavy seek bar", L"Animate a smooth sine-wave seek bar while playing.",
+        addToggle(appearance->body(), ot::core::trW(L"Wavy seek bar"), ot::core::trW(L"Animate a smooth sine-wave seek bar while playing."),
                   "settings.seek-wave", [this] { return state->seekWaveEnabled; }, [this](bool value) {
             state->seekWaveEnabled = value; state->requestThemeChange = true;
         });
-        addToggle(appearance->body(), L"Edge light", L"Show a subtle traveling accent glow along the window edge while playing.",
+        addToggle(appearance->body(), ot::core::trW(L"Edge light"), ot::core::trW(L"Show a subtle traveling accent glow along the window edge while playing."),
                   "settings.edge-light", [this] { return state->edgeLightEnabled; }, [this](bool value) {
             state->edgeLightEnabled = value; state->requestThemeChange = true;
         });
-        addToggle(appearance->body(), L"Page transitions", L"Animate navigation transitions between routes.",
+        addToggle(appearance->body(), ot::core::trW(L"Page transitions"), ot::core::trW(L"Animate navigation transitions between routes."),
                   "settings.page-transitions", [this] { return state->pageTransitionsEnabled; }, [this](bool value) {
             state->pageTransitionsEnabled = value; state->requestThemeChange = true;
         });
-        addAction(appearance->body(), L"UI scale", L"Scale interface typography and layout density (80% to 150%).", L"100%",
+        addAction(appearance->body(), ot::core::trW(L"UI scale"), ot::core::trW(L"Scale interface typography and layout density (80% to 150%)."), L"100%",
                   "settings.ui-zoom", [this] {
             static constexpr std::array<int, 6> kZooms{80, 90, 100, 110, 125, 150};
             const auto it = std::find(kZooms.begin(), kZooms.end(), state->uiZoomPercent);
@@ -1582,24 +1583,24 @@ struct SettingsStudioPage::Impl {
             state->uiZoomPercent = kZooms[next];
             state->requestThemeChange = true;
         }, [this] { return std::to_wstring(state->uiZoomPercent) + L"%"; });
-        addToggle(appearance->body(), L"Compact lists", L"Use tighter vertical spacing for track and playlist tables.",
+        addToggle(appearance->body(), ot::core::trW(L"Compact lists"), ot::core::trW(L"Use tighter vertical spacing for track and playlist tables."),
                   "settings.compact-lists", [this] { return state->compactLists; }, [this](bool value) {
             state->compactLists = value; state->requestThemeChange = true;
         });
-        addToggle(appearance->body(), L"Mica backdrop", L"Enable Windows 11 Mica translucent window backdrop.",
+        addToggle(appearance->body(), ot::core::trW(L"Mica backdrop"), ot::core::trW(L"Enable Windows 11 Mica translucent window backdrop."),
                   "settings.mica-backdrop", [this] { return state->micaBackdropEnabled; }, [this](bool value) {
             state->micaBackdropEnabled = value; state->requestThemeChange = true;
         });
         appearance->body().add<CornerRadiusSlider>(*state);
-        auto* library = addCard(12, "folder", L"Library & Local Folders",
-                                L"Local music folders, scanning, BPM and Camelot key notation",
-                                L"local files music folders scan library bpm key notation camelot");
-        addAction(library->body(), L"Music folders", L"Add a folder to the local music library.", L"Add folder",
+        auto* library = addCard(12, "folder", ot::core::trW(L"Library & Local Folders"),
+                                ot::core::trW(L"Local music folders, scanning, BPM and Camelot key notation"),
+                                ot::core::trW(L"local files music folders scan library bpm key notation camelot"));
+        addAction(library->body(), ot::core::trW(L"Music folders"), ot::core::trW(L"Add a folder to the local music library."), ot::core::trW(L"Add folder"),
                   "settings.local-folder", [this] { state->requestChooseLocalFilesFolder = true; });
         auto* foldersSummary = library->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         foldersSummary->setWrap(true, 4);
         dynamicLabels.emplace_back(foldersSummary, [this] {
-            if (state->localFilesFolders.empty()) return std::wstring(L"No local music folders configured yet.");
+            if (state->localFilesFolders.empty()) return std::wstring(ot::core::trW(L"No local music folders configured yet."));
             std::wstring out = L"Configured folders (" + std::to_wstring(state->localFilesFolders.size()) + L"): ";
             for (std::size_t i = 0; i < state->localFilesFolders.size(); ++i) {
                 if (i > 0) out += L" · ";
@@ -1607,11 +1608,11 @@ struct SettingsStudioPage::Impl {
             }
             return out;
         });
-        addAction(library->body(), L"Remove last folder", L"Unlink the most recently added local music folder.", L"Remove folder",
+        addAction(library->body(), ot::core::trW(L"Remove last folder"), ot::core::trW(L"Unlink the most recently added local music folder."), ot::core::trW(L"Remove folder"),
                   "settings.local-folder-remove", [this] {
             if (!state->localFilesFolders.empty()) state->requestRemoveLocalFilesFolder = state->localFilesFolders.back();
         }, {}, [this] { return !state->localFilesFolders.empty(); });
-        addToggle(library->body(), L"Background BPM & key analysis", L"Analyze local tracks for BPM and musical key in the background.",
+        addToggle(library->body(), ot::core::trW(L"Background BPM & key analysis"), ot::core::trW(L"Analyze local tracks for BPM and musical key in the background."),
                   "settings.bpm-analysis", [this] { return state->bpmAnalysisEnabled; }, [this](bool value) {
             state->bpmAnalysisEnabled = value; state->requestBpmSettingsChange = true;
         });
@@ -1619,7 +1620,7 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(bpmStatus, [this] {
             return L"Analyzed tracks: " + std::to_wstring(state->bpmAnalyzedCount);
         });
-        addAction(library->body(), L"Key notation", L"Choose how musical keys are displayed in track lists and smart reorder.", L"Camelot",
+        addAction(library->body(), ot::core::trW(L"Key notation"), ot::core::trW(L"Choose how musical keys are displayed in track lists and smart reorder."), ot::core::trW(L"Camelot"),
                   "settings.key-notation", [this] {
             static constexpr std::array<std::string_view, 4> kNotations{"camelot", "musical", "openkey", "both"};
             const auto it = std::find(kNotations.begin(), kNotations.end(), state->keyNotation);
@@ -1627,61 +1628,61 @@ struct SettingsStudioPage::Impl {
             state->keyNotation = std::string(kNotations[next]);
             state->requestBpmSettingsChange = true;
         }, [this] {
-            if (state->keyNotation == "musical") return std::wstring(L"Musical (Am)");
-            if (state->keyNotation == "openkey") return std::wstring(L"Open Key (1m)");
-            if (state->keyNotation == "both") return std::wstring(L"Both (8A / Am)");
-            return std::wstring(L"Camelot (8A)");
+            if (state->keyNotation == "musical") return std::wstring(ot::core::trW(L"Musical (Am)"));
+            if (state->keyNotation == "openkey") return std::wstring(ot::core::trW(L"Open Key (1m)"));
+            if (state->keyNotation == "both") return std::wstring(ot::core::trW(L"Both (8A / Am)"));
+            return std::wstring(ot::core::trW(L"Camelot (8A)"));
         });
-        addAction(library->body(), L"Local files", L"Browse indexed songs and manage folders.", L"Open local files",
+        addAction(library->body(), ot::core::trW(L"Local files"), ot::core::trW(L"Browse indexed songs and manage folders."), ot::core::trW(L"Open local files"),
                   "settings.local-files", [this] { state->route = Route::LocalFiles; });
-        auto* shortcuts = addCard(13, "keyboard", L"Keyboard Shortcuts",
-                                  L"Cheat sheet, keybindings and global media hotkeys",
-                                  L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset");
-        addAction(shortcuts->body(), L"Shortcut reference", L"View the current keyboard bindings by category.", L"View shortcuts",
+        auto* shortcuts = addCard(13, "keyboard", ot::core::trW(L"Keyboard Shortcuts"),
+                                  ot::core::trW(L"Cheat sheet, keybindings and global media hotkeys"),
+                                  ot::core::trW(L"keyboard keys shortcuts cheat sheet bindings rebind global hotkey reset"));
+        addAction(shortcuts->body(), ot::core::trW(L"Shortcut reference"), ot::core::trW(L"View the current keyboard bindings by category."), ot::core::trW(L"View shortcuts"),
                   "settings.shortcuts", [this] { openShellOverlay(*state, ShellOverlayId::ShortcutSheet); });
-        addAction(shortcuts->body(), L"Select shortcut action", L"Choose which action to inspect or rebind.", L"Cycle action",
+        addAction(shortcuts->body(), ot::core::trW(L"Select shortcut action"), ot::core::trW(L"Choose which action to inspect or rebind."), ot::core::trW(L"Cycle action"),
                   "settings.shortcut-rebind", [this] { state->requestShortcutRebindCycle = true; }, [this] {
             return L"Action: " + ot::core::toWide(state->shortcutRebindActionId);
         });
-        addAction(shortcuts->body(), L"Rebind selected key", L"Click and press a new key combination (Esc cancels, Backspace unbinds).", L"Bind key",
+        addAction(shortcuts->body(), ot::core::trW(L"Rebind selected key"), ot::core::trW(L"Click and press a new key combination (Esc cancels, Backspace unbinds)."), ot::core::trW(L"Bind key"),
                   "settings.shortcut-capture", [this] {
             state->shortcutRebindCapturing = !state->shortcutRebindCapturing;
             state->shortcutRebindStatus = state->shortcutRebindCapturing
                 ? (L"Press new key combo for " + ot::core::toWide(state->shortcutRebindActionId) +
                    (state->shortcutRebindGlobal ? L" (Global)" : L" (In-app)") + L" — Esc cancels, Backspace unbinds.")
-                : std::wstring(L"Key capture cancelled.");
+                : std::wstring(ot::core::trW(L"Key capture cancelled."));
         }, [this] {
-            return state->shortcutRebindCapturing ? std::wstring(L"Press a key…") : std::wstring(L"Bind key");
+            return state->shortcutRebindCapturing ? std::wstring(ot::core::trW(L"Press a key…")) : std::wstring(ot::core::trW(L"Bind key"));
         });
-        addToggle(shortcuts->body(), L"Global system hotkey", L"Register selected action as a Windows system-wide hotkey.",
+        addToggle(shortcuts->body(), ot::core::trW(L"Global system hotkey"), ot::core::trW(L"Register selected action as a Windows system-wide hotkey."),
                   "settings.shortcut-global", [this] { return state->shortcutRebindGlobal; }, [this](bool value) {
             state->shortcutRebindGlobal = value;
             state->requestShortcutToggleGlobal = true;
         });
-        addAction(shortcuts->body(), L"Reset all shortcuts", L"Restore all in-app shortcuts to defaults and clear global hotkeys.", L"Reset All",
+        addAction(shortcuts->body(), ot::core::trW(L"Reset all shortcuts"), ot::core::trW(L"Restore all in-app shortcuts to defaults and clear global hotkeys."), ot::core::trW(L"Reset All"),
                   "settings.shortcut-reset-all", [this] { state->requestShortcutResetAll = true; });
         auto* shortcutStatus = shortcuts->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         shortcutStatus->setWrap(true, 3);
         dynamicLabels.emplace_back(shortcutStatus, [this] { return state->shortcutRebindStatus; });
         dynamicVisibility.emplace_back(shortcutStatus, [this] { return !state->shortcutRebindStatus.empty(); });
 
-        auto* account = addCard(0, "user", L"Account & Profile",
-                                L"Spotify connection and account profile actions",
-                                L"spotify account profile");
-        addAction(account->body(), L"Spotify profile", L"View your connected account and public playlists.", L"My Profile",
+        auto* account = addCard(0, "user", ot::core::trW(L"Account & Profile"),
+                                ot::core::trW(L"Spotify connection and account profile actions"),
+                                ot::core::trW(L"spotify account profile"));
+        addAction(account->body(), ot::core::trW(L"Spotify profile"), ot::core::trW(L"View your connected account and public playlists."), ot::core::trW(L"My Profile"),
                   "settings.profile", [this] {
             state->route = Route::Profile;
             state->profileId.clear(); state->profileName.clear(); state->profileUsername.clear();
             state->profileImage.clear(); state->profilePlaylists.clear(); state->profileLoading = true;
             state->profileStatus = L"Loading Spotify profile…"; state->requestLoadProfile = true;
         });
-        addAction(account->body(), L"Spotify", L"Connect another account or finish sign-in in the browser.", L"Connect Spotify",
+        addAction(account->body(), L"Spotify", ot::core::trW(L"Connect another account or finish sign-in in the browser."), ot::core::trW(L"Connect Spotify"),
                   "settings.spotify-login", [this] {
             if (!state->spotifyLoginBusy && !state->spotifySwitchBusy) state->requestSpotifyLogin = true;
         }, [this] {
             return state->spotifyLoginBusy ? L"Signing in…" : state->spotifyAccountName.empty() ? L"Connect Spotify" : L"Add account";
         }, [this] { return !state->spotifyLoginBusy && !state->spotifySwitchBusy; });
-        addAction(account->body(), L"Saved Spotify accounts", L"Switch to the next saved Spotify account.", L"Switch account",
+        addAction(account->body(), ot::core::trW(L"Saved Spotify accounts"), ot::core::trW(L"Switch to the next saved Spotify account."), ot::core::trW(L"Switch account"),
                   "settings.spotify-switch", [this] {
             if (state->spotifyLoginBusy || state->spotifySwitchBusy || state->spotifyAccounts.size() < 2) return;
             const auto active = std::find_if(state->spotifyAccounts.begin(), state->spotifyAccounts.end(),
@@ -1691,77 +1692,77 @@ struct SettingsStudioPage::Impl {
             state->requestSpotifySwitchAccountId = state->spotifyAccounts[(current + 1) % state->spotifyAccounts.size()].id;
         }, [this] { return state->spotifySwitchBusy ? L"Verifying…" : L"Switch account"; },
              [this] { return state->spotifyAccounts.size() > 1 && !state->spotifyLoginBusy && !state->spotifySwitchBusy; });
-        addAction(appearance->body(), L"Theme", L"Choose a theme mode and adjust its palette.", L"Theme mode",
+        addAction(appearance->body(), ot::core::trW(L"Theme"), ot::core::trW(L"Choose a theme mode and adjust its palette."), ot::core::trW(L"Theme mode"),
                   "settings.theme-mode", [this] {
             state->themeMode = (std::clamp(state->themeMode, 0, 2) + 1) % 3;
             state->requestThemeChange = true;
         }, [this] {
             return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
         });
-        addAction(appearance->body(), L"Theme Studio", L"Presets, custom accent, font and motion settings.", L"Open Theme Studio",
+        addAction(appearance->body(), ot::core::trW(L"Theme Studio"), ot::core::trW(L"Presets, custom accent, font and motion settings."), ot::core::trW(L"Open Theme Studio"),
                   "settings.open-theme-studio", [this] { state->route = Route::ThemeStudio; });
-        addAction(account->body(), L"Open catalog source",
-                  L"Switch between YouTube Music and MusicBrainz for Home, Search, albums, and artists.",
+        addAction(account->body(), ot::core::trW(L"Open catalog source"),
+                  ot::core::trW(L"Switch between YouTube Music and MusicBrainz for Home, Search, albums, and artists."),
                   L"YouTube Music", "settings.open-catalog", [this] {
             state->requestSwitchCatalog = (state->openCatalog == "mb" || state->openCatalog == "musicbrainz") ? "ytmusic" : "musicbrainz";
         }, [this] { return (state->openCatalog == "mb" || state->openCatalog == "musicbrainz") ? L"MusicBrainz" : L"YouTube Music"; });
         addStatus(account->body(), L"Spotify status will appear here when account activity changes.");
 
-        auto* downloads = addCard(1, "download", L"Downloads & Sync",
-                                  L"Format, bitrate, download folder, SponsorBlock and sync caps",
-                                  L"mp3 bitrate quality sponsorblock folder transcoding sync paused cap metered dropped");
-        addAction(downloads->body(), L"MP3 output quality", L"Applies to the next download.", L"320 kbps",
+        auto* downloads = addCard(1, "download", ot::core::trW(L"Downloads & Sync"),
+                                  ot::core::trW(L"Format, bitrate, download folder, SponsorBlock and sync caps"),
+                                  ot::core::trW(L"mp3 bitrate quality sponsorblock folder transcoding sync paused cap metered dropped"));
+        addAction(downloads->body(), ot::core::trW(L"MP3 output quality"), ot::core::trW(L"Applies to the next download."), ot::core::trW(L"320 kbps"),
                   "settings.download-quality", [this] {
             auto it = std::find(kBitrates.begin(), kBitrates.end(), state->downloadMp3Kbps);
             const std::size_t next = it == kBitrates.end() ? 0 : (static_cast<std::size_t>(it - kBitrates.begin()) + 1) % kBitrates.size();
             state->downloadMp3Kbps = kBitrates[next]; state->requestDownloadSettingsChange = true;
         }, [this] { return state->downloadMp3Kbps > 0 ? std::to_wstring(state->downloadMp3Kbps) + L" kbps" : L"Original audio"; });
-        addToggle(downloads->body(), L"Skip SponsorBlock segments", L"Remove marked segments from MP3 output.",
+        addToggle(downloads->body(), ot::core::trW(L"Skip SponsorBlock segments"), ot::core::trW(L"Remove marked segments from MP3 output."),
                   "settings.sponsorblock", [this] { return state->sponsorBlockEnabled; }, [this](bool value) {
             state->sponsorBlockEnabled = value; state->requestDownloadSettingsChange = true;
         });
-        addAction(downloads->body(), L"Download folder", L"Choose where audio downloads are saved.", L"Choose folder",
+        addAction(downloads->body(), ot::core::trW(L"Download folder"), ot::core::trW(L"Choose where audio downloads are saved."), ot::core::trW(L"Choose folder"),
                   "settings.download-folder", [this] { state->requestChooseDownloadsDirectory = true; }, [this] {
             return state->downloadsDirectory.empty() ? L"Choose folder" : state->downloadsDirectory;
         });
-        addToggle(downloads->body(), L"Pause download sync", L"Temporarily pause automatic offline sync for synced playlists and albums.",
+        addToggle(downloads->body(), ot::core::trW(L"Pause download sync"), ot::core::trW(L"Temporarily pause automatic offline sync for synced playlists and albums."),
                   "settings.sync-paused", [this] { return state->syncPaused; }, [this](bool value) {
             state->syncPaused = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(downloads->body(), L"Remove dropped tracks", L"Delete local copies when a track is removed from a synced playlist.",
+        addToggle(downloads->body(), ot::core::trW(L"Remove dropped tracks"), ot::core::trW(L"Delete local copies when a track is removed from a synced playlist."),
                   "settings.sync-remove-dropped", [this] { return state->syncRemoveDropped; }, [this](bool value) {
             state->syncRemoveDropped = value; state->requestBehaviorSettingsChange = true;
         });
-        addAction(downloads->body(), L"Sync storage cap", L"Limit total disk space used by synced offline collections.", L"Unlimited",
+        addAction(downloads->body(), ot::core::trW(L"Sync storage cap"), ot::core::trW(L"Limit total disk space used by synced offline collections."), ot::core::trW(L"Unlimited"),
                   "settings.sync-cap-gb", [this] {
             static constexpr std::array<int, 6> kCaps{0, 2, 5, 10, 25, 50};
             const auto it = std::find(kCaps.begin(), kCaps.end(), state->syncCapGb);
             const std::size_t next = it == kCaps.end() ? 0 : (static_cast<std::size_t>(it - kCaps.begin()) + 1) % kCaps.size();
             state->syncCapGb = kCaps[next];
             state->requestBehaviorSettingsChange = true;
-        }, [this] { return state->syncCapGb <= 0 ? std::wstring(L"Unlimited") : (std::to_wstring(state->syncCapGb) + L" GB"); });
+        }, [this] { return state->syncCapGb <= 0 ? std::wstring(ot::core::trW(L"Unlimited")) : (std::to_wstring(state->syncCapGb) + L" GB"); });
 
-        auto* playback = addCard(2, "sliders", L"Audio, Playback & Output",
-            L"Volume, device, WASAPI, loudness, crossfade, equalizer and sleep timer",
+        auto* playback = addCard(2, "sliders", ot::core::trW(L"Audio, Playback & Output"),
+            ot::core::trW(L"Volume, device, WASAPI, loudness, crossfade, equalizer and sleep timer"),
             L"volume output device wasapi exclusive audio format speed loudness replaygain lufs crossfade smart automix "
             L"transition sponsorblock quality preload endless shuffle taste preview headphone disconnect call sleep timer");
-        addAction(playback->body(), L"Equalizer", L"Ten bands, output-specific gains and headphone correction.", L"Open Equalizer",
+        addAction(playback->body(), ot::core::trW(L"Equalizer"), ot::core::trW(L"Ten bands, output-specific gains and headphone correction."), ot::core::trW(L"Open Equalizer"),
                   "settings.open-equalizer", [this] { state->route = Route::Equalizer; });
-        addAction(playback->body(), L"Headphone crossfeed",
-                  L"Bauer stereophonic-to-binaural filter reduces hard-panned fatigue on headphones.",
-                  L"Off", "settings.crossfeed", [this] {
+        addAction(playback->body(), ot::core::trW(L"Headphone crossfeed"),
+                  ot::core::trW(L"Bauer stereophonic-to-binaural filter reduces hard-panned fatigue on headphones."),
+                  ot::core::trW(L"Off"), "settings.crossfeed", [this] {
             static constexpr std::array<std::string_view, 4> kModes{"off", "light", "medium", "strong"};
             auto it = std::find(kModes.begin(), kModes.end(), state->crossfeedPreset);
             const std::size_t next = it == kModes.end() ? 1 : (static_cast<std::size_t>(it - kModes.begin()) + 1) % kModes.size();
             state->crossfeedPreset = std::string(kModes[next]);
             state->requestAudioSettingsChange = true;
         }, [this] {
-            if (state->crossfeedPreset == "light") return std::wstring(L"Light (Meier)");
-            if (state->crossfeedPreset == "medium") return std::wstring(L"Medium (Chu Moy)");
-            if (state->crossfeedPreset == "strong") return std::wstring(L"Strong (bs2b)");
-            return std::wstring(L"Off");
+            if (state->crossfeedPreset == "light") return std::wstring(ot::core::trW(L"Light (Meier)"));
+            if (state->crossfeedPreset == "medium") return std::wstring(ot::core::trW(L"Medium (Chu Moy)"));
+            if (state->crossfeedPreset == "strong") return std::wstring(ot::core::trW(L"Strong (bs2b)"));
+            return std::wstring(ot::core::trW(L"Off"));
         });
-        addAction(playback->body(), L"Streaming audio quality", L"Preferred bitrate tier for online playback (High, Normal, or YouTube Premium Max 256 kbps).", L"High",
+        addAction(playback->body(), ot::core::trW(L"Streaming audio quality"), ot::core::trW(L"Preferred bitrate tier for online playback (High, Normal, or YouTube Premium Max 256 kbps)."), ot::core::trW(L"High"),
                   "settings.audio-quality", [this] {
             state->audioQualityTier = (state->audioQualityTier + 1) % 3;
             state->requestAudioSettingsChange = true;
@@ -1770,40 +1771,40 @@ struct SettingsStudioPage::Impl {
                  : state->audioQualityTier == 2 ? L"Max (256 kbps Premium)"
                                                 : L"High";
         });
-        addToggle(playback->body(), L"YouTube Premium Max cookie", L"Use authenticated YouTube cookie to unlock 256 kbps AAC/Opus streams.",
+        addToggle(playback->body(), ot::core::trW(L"YouTube Premium Max cookie"), ot::core::trW(L"Use authenticated YouTube cookie to unlock 256 kbps AAC/Opus streams."),
                   "settings.yt-max-cookie", [this] { return state->youtubeMaxCookieEnabled; }, [this](bool value) {
             state->youtubeMaxCookieEnabled = value;
             state->requestAudioSettingsChange = true;
         });
-        addAction(playback->body(), L"MaxCheck library scan", L"Probe queue/library tracks for 256 kbps Max format availability.", L"Run MaxCheck",
+        addAction(playback->body(), ot::core::trW(L"MaxCheck library scan"), ot::core::trW(L"Probe queue/library tracks for 256 kbps Max format availability."), ot::core::trW(L"Run MaxCheck"),
                   "settings.max-check", [this] { state->requestRunMaxCheck = true; });
         auto* maxStatus = playback->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         maxStatus->setWrap(true, 2);
         dynamicLabels.emplace_back(maxStatus, [this] { return state->maxCheckStatus; });
         dynamicVisibility.emplace_back(maxStatus, [this] { return !state->maxCheckStatus.empty(); });
-        addToggle(playback->body(), L"Normalize volume (ReplayGain)",
-                  L"Level tracks to a consistent perceived loudness using ReplayGain and YouTube loudness tags.",
+        addToggle(playback->body(), ot::core::trW(L"Normalize volume (ReplayGain)"),
+                  ot::core::trW(L"Level tracks to a consistent perceived loudness using ReplayGain and YouTube loudness tags."),
                   "settings.normalize-volume", [this] { return state->normalizeVolume; }, [this](bool value) {
             state->normalizeVolume = value;
             state->requestAudioSettingsChange = true;
         });
-        addAction(playback->body(), L"Volume level",
-                  L"Target LUFS: Quiet (-19), Normal (-14), Loud (-11), Very loud (-7, limiter-guarded +8 dB boost).",
-                  L"Normal (-14 LUFS)", "settings.loudness-target", [this] {
+        addAction(playback->body(), ot::core::trW(L"Volume level"),
+                  ot::core::trW(L"Target LUFS: Quiet (-19), Normal (-14), Loud (-11), Very loud (-7, limiter-guarded +8 dB boost)."),
+                  ot::core::trW(L"Normal (-14 LUFS)"), "settings.loudness-target", [this] {
             static constexpr int kLevels[]{ -19, -14, -11, -7 };
             auto it = std::find(std::begin(kLevels), std::end(kLevels), state->loudnessTarget);
             const std::size_t next = it == std::end(kLevels) ? 1 : (static_cast<std::size_t>(it - std::begin(kLevels)) + 1) % 4;
             state->loudnessTarget = kLevels[next];
             state->requestAudioSettingsChange = true;
         }, [this] {
-            if (state->loudnessTarget <= -17) return std::wstring(L"Quiet (-19 LUFS)");
-            if (state->loudnessTarget >= -9)  return std::wstring(L"Very loud (-7 LUFS)");
-            if (state->loudnessTarget >= -12) return std::wstring(L"Loud (-11 LUFS)");
-            return std::wstring(L"Normal (-14 LUFS)");
+            if (state->loudnessTarget <= -17) return std::wstring(ot::core::trW(L"Quiet (-19 LUFS)"));
+            if (state->loudnessTarget >= -9)  return std::wstring(ot::core::trW(L"Very loud (-7 LUFS)"));
+            if (state->loudnessTarget >= -12) return std::wstring(ot::core::trW(L"Loud (-11 LUFS)"));
+            return std::wstring(ot::core::trW(L"Normal (-14 LUFS)"));
         });
-        addAction(playback->body(), L"Song transitions",
-                  L"Off (gapless), Crossfade (equal-power), Smart (silence-aware), or AutoMix (beat-matched DJ transition).",
-                  L"Smart", "settings.transition-mode", [this] {
+        addAction(playback->body(), ot::core::trW(L"Song transitions"),
+                  ot::core::trW(L"Off (gapless), Crossfade (equal-power), Smart (silence-aware), or AutoMix (beat-matched DJ transition)."),
+                  ot::core::trW(L"Smart"), "settings.transition-mode", [this] {
             static constexpr std::array<std::string_view, 4> kModes{"off", "crossfade", "smart", "automix"};
             auto it = std::find(kModes.begin(), kModes.end(), state->transitionMode);
             const std::size_t next = it == kModes.end() ? 2 : (static_cast<std::size_t>(it - kModes.begin()) + 1) % kModes.size();
@@ -1812,22 +1813,22 @@ struct SettingsStudioPage::Impl {
             else if (state->crossfadeSec <= 0) state->crossfadeSec = 6;
             state->requestAudioSettingsChange = true;
         }, [this] {
-            if (state->transitionMode == "off" || state->crossfadeSec <= 0) return std::wstring(L"Off");
-            if (state->transitionMode == "crossfade") return std::wstring(L"Crossfade");
-            if (state->transitionMode == "automix") return std::wstring(L"AutoMix");
-            return std::wstring(L"Smart");
+            if (state->transitionMode == "off" || state->crossfadeSec <= 0) return std::wstring(ot::core::trW(L"Off"));
+            if (state->transitionMode == "crossfade") return std::wstring(ot::core::trW(L"Crossfade"));
+            if (state->transitionMode == "automix") return std::wstring(ot::core::trW(L"AutoMix"));
+            return std::wstring(ot::core::trW(L"Smart"));
         });
-        addAction(playback->body(), L"Transition duration",
-                  L"Crossfade length (1–12 s). AutoMix falls back to this length if beat grids cannot match.",
+        addAction(playback->body(), ot::core::trW(L"Transition duration"),
+                  ot::core::trW(L"Crossfade length (1–12 s). AutoMix falls back to this length if beat grids cannot match."),
                   L"6 s", "settings.crossfade-sec", [this] {
             if (state->transitionMode == "off") state->transitionMode = "crossfade";
             state->crossfadeSec = state->crossfadeSec >= 12 ? 1 : (std::max)(1, state->crossfadeSec + 1);
             state->requestAudioSettingsChange = true;
         }, [this] {
-            return state->crossfadeSec <= 0 ? std::wstring(L"Off") : (std::to_wstring(state->crossfadeSec) + L" s");
+            return state->crossfadeSec <= 0 ? std::wstring(ot::core::trW(L"Off")) : (std::to_wstring(state->crossfadeSec) + L" s");
         });
-        addAction(playback->body(), L"Music playback speed",
-                  L"Pitch-preserving WSOLA time-stretch (0.5x–2.0x). Clean zero-overhead bypass at 1.0x.",
+        addAction(playback->body(), ot::core::trW(L"Music playback speed"),
+                  ot::core::trW(L"Pitch-preserving WSOLA time-stretch (0.5x–2.0x). Clean zero-overhead bypass at 1.0x."),
                   L"1.0x", "settings.music-speed", [this] {
             static constexpr float kSpeeds[]{0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
             int best = 2;
@@ -1841,8 +1842,8 @@ struct SettingsStudioPage::Impl {
             std::swprintf(buf, 16, L"%.2gx", state->musicSpeed);
             return std::wstring(buf);
         });
-        addAction(playback->body(), L"Podcast playback speed",
-                  L"Separate pitch-preserving playback speed for podcast episodes (0.5x–2.0x).",
+        addAction(playback->body(), ot::core::trW(L"Podcast playback speed"),
+                  ot::core::trW(L"Separate pitch-preserving playback speed for podcast episodes (0.5x–2.0x)."),
                   L"1.0x", "settings.podcast-speed", [this] {
             static constexpr float kSpeeds[]{0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
             int best = 1;
@@ -1856,16 +1857,16 @@ struct SettingsStudioPage::Impl {
             std::swprintf(buf, 16, L"%.2gx", state->podcastSpeed);
             return std::wstring(buf);
         });
-        addToggle(playback->body(), L"SponsorBlock live skipping",
-                  L"Skip non-music & sponsor segments via sponsor.ajay.app k-anonymity (4-char SHA-256 prefix only).",
+        addToggle(playback->body(), ot::core::trW(L"SponsorBlock live skipping"),
+                  ot::core::trW(L"Skip non-music & sponsor segments via sponsor.ajay.app k-anonymity (4-char SHA-256 prefix only)."),
                   "settings.sponsorblock-live", [this] { return state->sponsorBlockEnabled; }, [this](bool value) {
             state->sponsorBlockEnabled = value;
             state->requestDownloadSettingsChange = true;
             state->requestAudioSettingsChange = true;
         });
-        addAction(playback->body(), L"SponsorBlock categories",
-                  L"Choose which community segment categories are skipped automatically.",
-                  L"Non-music & sponsors", "settings.sponsorblock-categories", [this] {
+        addAction(playback->body(), ot::core::trW(L"SponsorBlock categories"),
+                  ot::core::trW(L"Choose which community segment categories are skipped automatically."),
+                  ot::core::trW(L"Non-music & sponsors"), "settings.sponsorblock-categories", [this] {
             static constexpr std::array<std::string_view, 3> kPresets{
                 "music_offtopic,sponsor,selfpromo,interaction",
                 "music_offtopic,sponsor,selfpromo,interaction,intro,outro",
@@ -1875,38 +1876,38 @@ struct SettingsStudioPage::Impl {
             state->sponsorBlockCategories = std::string(kPresets[next]);
             state->requestAudioSettingsChange = true;
         }, [this] {
-            if (state->sponsorBlockCategories.find("filler") != std::string::npos) return std::wstring(L"All categories");
-            if (state->sponsorBlockCategories.find("intro") != std::string::npos) return std::wstring(L"+ Intro / Outro");
-            return std::wstring(L"Non-music & sponsors");
+            if (state->sponsorBlockCategories.find("filler") != std::string::npos) return std::wstring(ot::core::trW(L"All categories"));
+            if (state->sponsorBlockCategories.find("intro") != std::string::npos) return std::wstring(ot::core::trW(L"+ Intro / Outro"));
+            return std::wstring(ot::core::trW(L"Non-music & sponsors"));
         });
-        addAction(playback->body(), L"Sleep timer",
-                  L"Pause automatically after a countdown or at the end of the current track.",
-                  L"Off", "settings.sleep-timer", [this] {
+        addAction(playback->body(), ot::core::trW(L"Sleep timer"),
+                  ot::core::trW(L"Pause automatically after a countdown or at the end of the current track."),
+                  ot::core::trW(L"Off"), "settings.sleep-timer", [this] {
             state->requestOpenSleepTimerMenu = true;
-        }, [this] { return state->sleepTimerActive ? state->sleepTimerLabel : std::wstring(L"Off"); });
-        addToggle(playback->body(), L"Preload next track",
-                  L"Prepare upcoming tracks before the current song finishes.",
+        }, [this] { return state->sleepTimerActive ? state->sleepTimerLabel : std::wstring(ot::core::trW(L"Off")); });
+        addToggle(playback->body(), ot::core::trW(L"Preload next track"),
+                  ot::core::trW(L"Prepare upcoming tracks before the current song finishes."),
                   "settings.preload-next", [this] { return state->preloadNext; }, [this](bool value) {
             state->preloadNext = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(playback->body(), L"Endless playback",
-                  L"Continue playing similar songs when the queue ends.",
+        addToggle(playback->body(), ot::core::trW(L"Endless playback"),
+                  ot::core::trW(L"Continue playing similar songs when the queue ends."),
                   "settings.endless-playback", [this] { return state->endlessPlayback; }, [this](bool value) {
             state->endlessPlayback = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(playback->body(), L"Smart shuffle",
-                  L"Mix tailored recommendations into shuffled playback.",
+        addToggle(playback->body(), ot::core::trW(L"Smart shuffle"),
+                  ot::core::trW(L"Mix tailored recommendations into shuffled playback."),
                   "settings.smart-shuffle", [this] { return state->smartShuffle; }, [this](bool value) {
             state->smartShuffle = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(playback->body(), L"Learning recommendations",
-                  L"Adapt recommendations locally on this PC from your listening.",
+        addToggle(playback->body(), ot::core::trW(L"Learning recommendations"),
+                  ot::core::trW(L"Adapt recommendations locally on this PC from your listening."),
                   "settings.taste-model", [this] { return state->tasteModel; }, [this](bool value) {
             state->tasteModel = value; state->requestBehaviorSettingsChange = true;
         });
-        addAction(playback->body(), L"Backup audio source",
-                  L"Fallback service preference when YouTube streams fail.",
-                  L"Off", "settings.alt-source", [this] {
+        addAction(playback->body(), ot::core::trW(L"Backup audio source"),
+                  ot::core::trW(L"Fallback service preference when YouTube streams fail."),
+                  ot::core::trW(L"Off"), "settings.alt-source", [this] {
             static constexpr std::array<std::string_view, 3> kAlts{"off", "piped", "invidious"};
             auto it = std::find(kAlts.begin(), kAlts.end(), state->altSource);
             state->altSource = std::string(kAlts[it == kAlts.end() ? 0 : (static_cast<std::size_t>(it - kAlts.begin()) + 1) % 3]);
@@ -1914,14 +1915,14 @@ struct SettingsStudioPage::Impl {
         }, [this] {
             return state->altSource == "piped" ? L"Piped" : state->altSource == "invidious" ? L"Invidious" : L"Off";
         });
-        addToggle(playback->body(), L"SoundCloud fallback",
-                  L"Try SoundCloud when backup servers cannot play a song.",
+        addToggle(playback->body(), ot::core::trW(L"SoundCloud fallback"),
+                  ot::core::trW(L"Try SoundCloud when backup servers cannot play a song."),
                   "settings.alt-soundcloud", [this] { return state->altSoundCloud; }, [this](bool value) {
             state->altSoundCloud = value; state->requestBehaviorSettingsChange = true;
         });
-        addAction(playback->body(), L"Song preview mode",
-                  L"Choose how 20-second song previews are triggered.",
-                  L"Hold", "settings.preview-mode", [this] {
+        addAction(playback->body(), ot::core::trW(L"Song preview mode"),
+                  ot::core::trW(L"Choose how 20-second song previews are triggered."),
+                  ot::core::trW(L"Hold"), "settings.preview-mode", [this] {
             static constexpr std::array<std::string_view, 3> kPrev{"hold", "menu", "off"};
             auto it = std::find(kPrev.begin(), kPrev.end(), state->previewMode);
             state->previewMode = std::string(kPrev[it == kPrev.end() ? 0 : (static_cast<std::size_t>(it - kPrev.begin()) + 1) % 3]);
@@ -1929,19 +1930,19 @@ struct SettingsStudioPage::Impl {
         }, [this] {
             return state->previewMode == "menu" ? L"Menu only" : state->previewMode == "off" ? L"Off" : L"Hold";
         });
-        addToggle(playback->body(), L"Pause on headphone disconnect",
-                  L"Pause playback when headphones or Bluetooth output disconnects.",
+        addToggle(playback->body(), ot::core::trW(L"Pause on headphone disconnect"),
+                  ot::core::trW(L"Pause playback when headphones or Bluetooth output disconnects."),
                   "settings.pause-on-loss", [this] { return state->pauseOnDeviceLoss; }, [this](bool value) {
             state->pauseOnDeviceLoss = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(playback->body(), L"Resume on reconnect",
-                  L"Resume automatically when the disconnected audio device returns.",
+        addToggle(playback->body(), ot::core::trW(L"Resume on reconnect"),
+                  ot::core::trW(L"Resume automatically when the disconnected audio device returns."),
                   "settings.resume-on-return", [this] { return state->resumeOnDeviceReturn; }, [this](bool value) {
             state->resumeOnDeviceReturn = value; state->requestBehaviorSettingsChange = true;
         });
-        addAction(playback->body(), L"During calls",
-                  L"Choose how OmniTune reacts to incoming calls.",
-                  L"Nothing", "settings.call-action", [this] {
+        addAction(playback->body(), ot::core::trW(L"During calls"),
+                  ot::core::trW(L"Choose how OmniTune reacts to incoming calls."),
+                  ot::core::trW(L"Nothing"), "settings.call-action", [this] {
             static constexpr std::array<std::string_view, 3> kCalls{"none", "duck", "pause"};
             auto it = std::find(kCalls.begin(), kCalls.end(), state->callAction);
             state->callAction = std::string(kCalls[it == kCalls.end() ? 0 : (static_cast<std::size_t>(it - kCalls.begin()) + 1) % 3]);
@@ -1949,14 +1950,14 @@ struct SettingsStudioPage::Impl {
         }, [this] {
             return state->callAction == "duck" ? L"Duck volume" : state->callAction == "pause" ? L"Pause" : L"Nothing";
         });
-        addToggle(playback->body(), L"Compact track lists",
-                  L"Use tighter vertical spacing in track tables.",
+        addToggle(playback->body(), ot::core::trW(L"Compact track lists"),
+                  ot::core::trW(L"Use tighter vertical spacing in track tables."),
                   "settings.compact-lists", [this] { return state->compactLists; }, [this](bool value) {
             state->compactLists = value; state->requestBehaviorSettingsChange = true;
         });
-        addAction(playback->body(), L"Blocked tracks",
-                  L"Tracks skipped automatically during queue, radio, and smart shuffle playback.",
-                  L"None", "settings.blacklist-tracks", [this] {
+        addAction(playback->body(), ot::core::trW(L"Blocked tracks"),
+                  ot::core::trW(L"Tracks skipped automatically during queue, radio, and smart shuffle playback."),
+                  ot::core::trW(L"None"), "settings.blacklist-tracks", [this] {
             if (!state->blacklistTracks.empty()) {
                 state->requestRemoveBlacklistId = state->blacklistTracks.front().first;
                 state->requestRemoveBlacklistName = state->blacklistTracks.front().second;
@@ -1964,12 +1965,12 @@ struct SettingsStudioPage::Impl {
             }
         }, [this] {
             return state->blacklistTracks.empty()
-                       ? std::wstring(L"None")
+                       ? std::wstring(ot::core::trW(L"None"))
                        : (std::to_wstring(state->blacklistTracks.size()) + L" blocked (remove latest)");
         });
-        addAction(playback->body(), L"Blocked artists",
-                  L"Artists excluded automatically from queue, radio, and recommendations.",
-                  L"None", "settings.blacklist-artists", [this] {
+        addAction(playback->body(), ot::core::trW(L"Blocked artists"),
+                  ot::core::trW(L"Artists excluded automatically from queue, radio, and recommendations."),
+                  ot::core::trW(L"None"), "settings.blacklist-artists", [this] {
             if (!state->blacklistArtists.empty()) {
                 state->requestRemoveBlacklistId = state->blacklistArtists.front().first;
                 state->requestRemoveBlacklistName = state->blacklistArtists.front().second;
@@ -1977,25 +1978,25 @@ struct SettingsStudioPage::Impl {
             }
         }, [this] {
             return state->blacklistArtists.empty()
-                       ? std::wstring(L"None")
+                       ? std::wstring(ot::core::trW(L"None"))
                        : (std::to_wstring(state->blacklistArtists.size()) + L" blocked (remove latest)");
         });
         // D6-13: Output device dropdown menu + live WASAPI Exclusive status row.
-        addAction(playback->body(), L"Output device", L"Choose an audio endpoint from the dropdown menu.", L"System default",
+        addAction(playback->body(), ot::core::trW(L"Output device"), ot::core::trW(L"Choose an audio endpoint from the dropdown menu."), ot::core::trW(L"System default"),
                   "settings.output-device", [this] {
             state->outputDeviceMenuOpen = !state->outputDeviceMenuOpen;
         }, [this] {
             const std::wstring name = state->outputDeviceName.empty() ? L"System default" : state->outputDeviceName;
             return name + (state->outputDeviceMenuOpen ? L" \u25B4" : L" \u25BE");
         });
-        auto* defDevBtn = addAction(playback->body(), L"System default endpoint", L"Follow Windows default playback device.",
-                                    L"Select", "settings.output-device.default", [this] {
+        auto* defDevBtn = addAction(playback->body(), ot::core::trW(L"System default endpoint"), ot::core::trW(L"Follow Windows default playback device."),
+                                    ot::core::trW(L"Select"), "settings.output-device.default", [this] {
             state->outputDeviceId.clear(); state->outputDeviceName.clear();
             state->outputDeviceMenuOpen = false; state->requestAudioSettingsChange = true;
         });
         dynamicVisibility.emplace_back(defDevBtn->parent(), [this] { return state->outputDeviceMenuOpen; });
         for (std::size_t di = 0; di < 6; ++di) {
-            auto* devBtn = addAction(playback->body(), L"Audio endpoint", L"Switch playback output to this device.", L"Select",
+            auto* devBtn = addAction(playback->body(), ot::core::trW(L"Audio endpoint"), ot::core::trW(L"Switch playback output to this device."), ot::core::trW(L"Select"),
                                      "settings.output-device." + std::to_string(di), [this, di] {
                 if (di < state->audioOutputDevices.size()) {
                     state->outputDeviceId = state->audioOutputDevices[di].id;
@@ -2012,7 +2013,7 @@ struct SettingsStudioPage::Impl {
         }
         auto* volume = playback->body().add<VolumeRow>(*state);
         volumeRows.push_back(volume);
-        addToggle(playback->body(), L"Exclusive audio output", L"Request exclusive mode when the selected device supports it.",
+        addToggle(playback->body(), ot::core::trW(L"Exclusive audio output"), ot::core::trW(L"Request exclusive mode when the selected device supports it."),
                   "settings.exclusive-audio", [this] { return state->exclusiveAudio; }, [this](bool value) {
             state->exclusiveAudio = value; state->requestAudioSettingsChange = true;
         });
@@ -2025,10 +2026,10 @@ struct SettingsStudioPage::Impl {
                 state->audioSampleRateHz, state->audioBitDepth, state->audioFallbackReason});
         });
 
-        auto* proxy = addCard(3, "lock", L"Privacy & Network",
-                              L"Proxy routing, credentials, bypass list and connectivity test",
-                              L"proxy host port credentials password http socks5 system bypass test");
-        addAction(proxy->body(), L"Proxy mode", L"System, off, HTTP or SOCKS5.", L"System",
+        auto* proxy = addCard(3, "lock", ot::core::trW(L"Privacy & Network"),
+                              ot::core::trW(L"Proxy routing, credentials, bypass list and connectivity test"),
+                              ot::core::trW(L"proxy host port credentials password http socks5 system bypass test"));
+        addAction(proxy->body(), ot::core::trW(L"Proxy mode"), ot::core::trW(L"System, off, HTTP or SOCKS5."), L"System",
                   "settings.proxy-mode", [this] {
             const auto current = std::find(kProxyModes.begin(), kProxyModes.end(), state->proxyMode);
             const std::size_t next = current == kProxyModes.end() ? 0 : (static_cast<std::size_t>(current - kProxyModes.begin()) + 1) % kProxyModes.size();
@@ -2055,42 +2056,42 @@ struct SettingsStudioPage::Impl {
         };
         const auto proxySubmit = [proxyNormalizeAndApply] { proxyNormalizeAndApply(true); };
         const auto proxyFocus = [this](bool on, bool& field) { field = on; };
-        auto* host = addTextField(proxy->body(), L"Proxy host", L"127.0.0.1 (or host:port)", {256, false, false, true, false},
+        auto* host = addTextField(proxy->body(), ot::core::trW(L"Proxy host"), ot::core::trW(L"127.0.0.1 (or host:port)"), {256, false, false, true, false},
             "settings.proxy-host", proxyFieldChanged(state->proxyHost, state->proxyInputsDirty), proxySubmit,
             [this, proxyNormalizeAndApply](bool on) {
                 const bool wasFocused = state->proxyHostFocused;
                 state->proxyHostFocused = on;
                 if (wasFocused && !on && state->proxyInputsDirty) proxyNormalizeAndApply(false);
             }, [this] { return state->proxyHost; });
-        auto* port = addTextField(proxy->body(), L"Proxy port", L"7890", {5, true, false, true, false},
+        auto* port = addTextField(proxy->body(), ot::core::trW(L"Proxy port"), L"7890", {5, true, false, true, false},
             "settings.proxy-port", proxyFieldChanged(state->proxyPort, state->proxyInputsDirty), proxySubmit,
             [this, proxyNormalizeAndApply](bool on) {
                 const bool wasFocused = state->proxyPortFocused;
                 state->proxyPortFocused = on;
                 if (wasFocused && !on && state->proxyInputsDirty) proxyNormalizeAndApply(false);
             }, [this] { return state->proxyPort; });
-        auto* username = addTextField(proxy->body(), L"Proxy username", L"Username (optional)", {128, false, false, true, false},
+        auto* username = addTextField(proxy->body(), ot::core::trW(L"Proxy username"), ot::core::trW(L"Username (optional)"), {128, false, false, true, false},
             "settings.proxy-user", proxyFieldChanged(state->proxyUser, state->proxyInputsDirty), proxySubmit,
             [this](bool on) { state->proxyUserFocused = on; }, [this] { return state->proxyUser; });
-        auto* password = addTextField(proxy->body(), L"Proxy password", L"Password (optional)", {256, false, true, true, false},
+        auto* password = addTextField(proxy->body(), ot::core::trW(L"Proxy password"), ot::core::trW(L"Password (optional)"), {256, false, true, true, false},
             "settings.proxy-password", proxyFieldChanged(state->proxyPassword, state->proxyInputsDirty), proxySubmit,
             [this](bool on) { state->proxyPasswordFocused = on; }, [this] { return state->proxyPassword; });
         for (Widget* fieldRow : {static_cast<Widget*>(host), static_cast<Widget*>(port), static_cast<Widget*>(username), static_cast<Widget*>(password)})
             dynamicVisibility.emplace_back(fieldRow, [this] { return state->proxyMode == "http" || state->proxyMode == "socks5"; });
         addStatus(proxy->body(), L"Saved proxy passwords are protected with Windows DPAPI.");
-        addToggle(proxy->body(), L"Bypass proxy for local addresses", L"Keep private network destinations direct.",
+        addToggle(proxy->body(), ot::core::trW(L"Bypass proxy for local addresses"), ot::core::trW(L"Keep private network destinations direct."),
                   "settings.proxy-bypass-local", [this] { return state->proxyBypassLocal; }, [this](bool value) {
             state->proxyBypassLocal = value; state->proxyInputsDirty = false; state->requestProxySettingsChange = true;
         });
-        addAction(proxy->body(), L"Apply proxy settings", L"Save the current mode and credentials.", L"Apply",
+        addAction(proxy->body(), ot::core::trW(L"Apply proxy settings"), ot::core::trW(L"Save the current mode and credentials."), ot::core::trW(L"Apply"),
                   "settings.proxy-apply", [this] { state->proxyInputsDirty = false; state->requestProxySettingsChange = true; });
-        addAction(proxy->body(), L"Clear saved password", L"Remove the encrypted password for this proxy.", L"Clear password",
+        addAction(proxy->body(), ot::core::trW(L"Clear saved password"), ot::core::trW(L"Remove the encrypted password for this proxy."), ot::core::trW(L"Clear password"),
                   "settings.proxy-clear-password", [this] {
             if (state->proxyPasswordSaved || !state->proxyPassword.empty()) {
                 state->proxyPassword.clear(); state->proxyError.clear(); state->requestClearProxyPassword = true;
             }
         }, {}, [this] { return state->proxyPasswordSaved || !state->proxyPassword.empty(); });
-        addAction(proxy->body(), L"Test connection", L"Check the YouTube Music connectivity endpoint.", L"Test connection",
+        addAction(proxy->body(), ot::core::trW(L"Test connection"), ot::core::trW(L"Check the YouTube Music connectivity endpoint."), ot::core::trW(L"Test connection"),
                   "settings.proxy-test", [this] { if (!state->proxyTestBusy) state->requestTestProxyConnection = true; },
                   [this] { return state->proxyTestBusy ? L"Testing…" : L"Test connection"; }, [this] { return !state->proxyTestBusy; });
         auto* proxyStatus = proxy->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
@@ -2098,21 +2099,21 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(proxyStatus, [this] {
             if (!state->proxyError.empty()) return state->proxyError;
             if (!state->proxyTestStatus.empty()) return state->proxyTestStatus;
-            return state->proxyInputsDirty ? std::wstring(L"Unsaved proxy credentials") : std::wstring(L"Proxy settings are saved.");
+            return state->proxyInputsDirty ? std::wstring(ot::core::trW(L"Unsaved proxy credentials")) : std::wstring(ot::core::trW(L"Proxy settings are saved."));
         });
         dynamicVisibility.emplace_back(proxyStatus, [this] {
             return state->proxyMode == "http" || state->proxyMode == "socks5" || state->proxyTestBusy ||
                    !state->proxyError.empty() || !state->proxyTestStatus.empty() || state->proxyInputsDirty;
         });
 
-        auto* services = addCard(4, "podcast", L"Podcasts & Listen Together",
-                                 L"Voice boost, silence skip, metered sync and jam broker",
-                                 L"podcasts silence voice boost metered connection releases genre lookup listen together jam name broker");
-        addToggle(services->body(), L"Podcast voice boost", L"Improve spoken-word clarity during playback.",
+        auto* services = addCard(4, "podcast", ot::core::trW(L"Podcasts & Listen Together"),
+                                 ot::core::trW(L"Voice boost, silence skip, metered sync and jam broker"),
+                                 ot::core::trW(L"podcasts silence voice boost metered connection releases genre lookup listen together jam name broker"));
+        addToggle(services->body(), ot::core::trW(L"Podcast voice boost"), ot::core::trW(L"Improve spoken-word clarity during playback."),
                   "settings.podcast-voice-boost", [this] { return state->podcastVoiceBoost; }, [this](bool value) {
             state->podcastVoiceBoost = value; state->requestPodcastSettingsChange = true;
         });
-        addToggle(services->body(), L"Trim podcast silence", L"Skip quiet sections while listening.",
+        addToggle(services->body(), ot::core::trW(L"Trim podcast silence"), ot::core::trW(L"Skip quiet sections while listening."),
                   "settings.podcast-trim-silence", [this] { return state->podcastTrimSilence; }, [this](bool value) {
             state->podcastTrimSilence = value; state->requestPodcastSettingsChange = true;
         });
@@ -2121,35 +2122,35 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(savedLabel, [this] {
             return ot::core::formatSpeechSavedTime(state->speechDspTotalSavedMs);
         });
-        addTextField(services->body(), L"Listen Together display name", L"Your name in Jam sessions", {64, false, false, true, false},
+        addTextField(services->body(), ot::core::trW(L"Listen Together display name"), ot::core::trW(L"Your name in Jam sessions"), {64, false, false, true, false},
             "settings.jam-name", [this](const std::wstring& v) { state->jamName = v; },
             [this] { state->requestJamSettingsChange = true; }, [this](bool on) { if (!on) state->requestJamSettingsChange = true; },
             [this] { return state->jamName; });
-        addTextField(services->body(), L"Listen Together broker URL", L"Optional custom wss:// broker URL", {256, false, false, true, false},
+        addTextField(services->body(), ot::core::trW(L"Listen Together broker URL"), L"Optional custom wss:// broker URL", {256, false, false, true, false},
             "settings.jam-broker", [this](const std::wstring& v) { state->jamBroker = v; },
             [this] { state->requestJamSettingsChange = true; }, [this](bool on) { if (!on) state->requestJamSettingsChange = true; },
             [this] { return state->jamBroker; });
-        addToggle(services->body(), L"Sync on metered networks", L"Allow library refreshes on metered connections.",
+        addToggle(services->body(), ot::core::trW(L"Sync on metered networks"), ot::core::trW(L"Allow library refreshes on metered connections."),
                   "settings.sync-metered", [this] { return state->syncOnMetered; }, [this](bool value) {
             state->syncOnMetered = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(services->body(), L"New release notifications", L"Show new albums from followed artists.",
+        addToggle(services->body(), ot::core::trW(L"New release notifications"), ot::core::trW(L"Show new albums from followed artists."),
                   "settings.new-release-notifications", [this] { return state->newReleaseNotifications; }, [this](bool value) {
             state->newReleaseNotifications = value; state->requestBehaviorSettingsChange = true;
         });
-        addToggle(services->body(), L"Genre lookup", L"Use available metadata for genre labels.",
+        addToggle(services->body(), ot::core::trW(L"Genre lookup"), ot::core::trW(L"Use available metadata for genre labels."),
                   "settings.genre-lookup", [this] { return state->genreLookup; }, [this](bool value) {
             state->genreLookup = value; state->requestBehaviorSettingsChange = true;
         });
 
-        auto* filters = addCard(5, "filter", L"Content Filters & Blocklist",
-                                L"AI artist filter, explicit skip, snooze and genre metadata",
-                                L"ai artist filter blocklist explicit skip snooze corrections musicbrainz genre remote adapter lan address");
-        addToggle(filters->body(), L"Skip explicit tracks", L"Automatically skip tracks tagged as explicit during playback.",
+        auto* filters = addCard(5, "filter", ot::core::trW(L"Content Filters & Blocklist"),
+                                ot::core::trW(L"AI artist filter, explicit skip, snooze and genre metadata"),
+                                ot::core::trW(L"ai artist filter blocklist explicit skip snooze corrections musicbrainz genre remote adapter lan address"));
+        addToggle(filters->body(), ot::core::trW(L"Skip explicit tracks"), ot::core::trW(L"Automatically skip tracks tagged as explicit during playback."),
                   "settings.skip-explicit", [this] { return state->skipExplicitEnabled; }, [this](bool value) {
             state->skipExplicitEnabled = value; state->requestBehaviorSettingsChange = true;
         });
-        addAction(filters->body(), L"Remote server address", L"Choose the local network adapter used by phone remote.", L"Automatic",
+        addAction(filters->body(), ot::core::trW(L"Remote server address"), ot::core::trW(L"Choose the local network adapter used by phone remote."), ot::core::trW(L"Automatic"),
                   "settings.remote-adapter", [this] {
             const std::size_t count = state->lanAdapters.size() + 1;
             const auto current = std::find_if(state->lanAdapters.begin(), state->lanAdapters.end(),
@@ -2160,22 +2161,22 @@ struct SettingsStudioPage::Impl {
             state->remoteAddress = next == 0 ? std::string{} : state->lanAdapters[next - 1].ip;
             state->requestRemoteSettingsChange = true;
         }, [this] {
-            if (state->remoteAddress.empty()) return std::wstring(L"Automatic");
+            if (state->remoteAddress.empty()) return std::wstring(ot::core::trW(L"Automatic"));
             const auto it = std::find_if(state->lanAdapters.begin(), state->lanAdapters.end(),
                 [this](const auto& adapter) { return adapter.ip == state->remoteAddress; });
             return it == state->lanAdapters.end() ? ot::core::toWide(state->remoteAddress) : it->label;
         });
-        addAction(filters->body(), L"AI artist filter", L"Choose how artists marked as AI-generated are handled.", L"Off",
+        addAction(filters->body(), ot::core::trW(L"AI artist filter"), ot::core::trW(L"Choose how artists marked as AI-generated are handled."), ot::core::trW(L"Off"),
                   "settings.ai-filter", [this] {
             const auto current = std::find(kAiModes.begin(), kAiModes.end(), state->aiFilter);
             const std::size_t next = current == kAiModes.end() ? 0 : (static_cast<std::size_t>(current - kAiModes.begin()) + 1) % kAiModes.size();
             state->aiFilter = std::string(kAiModes[next]); state->requestAiFilterChange = true;
         }, [this] {
             const auto it = std::find(kAiModes.begin(), kAiModes.end(), state->aiFilter);
-            if (it == kAiModes.end() || *it == "off") return std::wstring(L"Off");
-            return *it == "mark" ? std::wstring(L"Mark") : std::wstring(L"Hide");
+            if (it == kAiModes.end() || *it == "off") return std::wstring(ot::core::trW(L"Off"));
+            return *it == "mark" ? std::wstring(ot::core::trW(L"Mark")) : std::wstring(ot::core::trW(L"Hide"));
         });
-        addAction(filters->body(), L"Community blocklist", L"Refresh the shared blocklist from its source.", L"Refresh",
+        addAction(filters->body(), ot::core::trW(L"Community blocklist"), ot::core::trW(L"Refresh the shared blocklist from its source."), ot::core::trW(L"Refresh"),
                   "settings.ai-blocklist-refresh", [this] {
             if (!state->aiBlocklistBusy) state->requestRefreshAiBlocklist = true;
         }, [this] { return state->aiBlocklistBusy ? L"Refreshing…" : L"Refresh"; },
@@ -2197,42 +2198,42 @@ struct SettingsStudioPage::Impl {
         auto* snoozeBlockSummary = filters->body().add<Label>(L"", gfx::type::caption, Tone::Secondary);
         snoozeBlockSummary->setWrap(true, 3);
         dynamicLabels.emplace_back(snoozeBlockSummary, [this] {
-            return state->blocklistSnoozeSummary.empty() ? std::wstring(L"Blocked songs/artists: 0 · Snoozed (30d): 0") : state->blocklistSnoozeSummary;
+            return state->blocklistSnoozeSummary.empty() ? std::wstring(ot::core::trW(L"Blocked songs/artists: 0 · Snoozed (30d): 0")) : state->blocklistSnoozeSummary;
         });
-        addAction(filters->body(), L"Blocked & snoozed items", L"Clear all locally blocked tracks/artists and active 30-day snoozes.", L"Clear all",
+        addAction(filters->body(), ot::core::trW(L"Blocked & snoozed items"), ot::core::trW(L"Clear all locally blocked tracks/artists and active 30-day snoozes."), ot::core::trW(L"Clear all"),
                   "settings.clear-blocklist-snooze", [this] { state->requestClearSnoozeAndBlacklist = true; });
 
-        auto* video = addCard(6, "video", L"Video preferences",
-                              L"YouTube video quality, official videos and mode memory",
-                              L"youtube video quality official music video remember mode");
-        addAction(video->body(), L"Preferred video quality", L"Used when a video is selected for the current track.", L"720p",
+        auto* video = addCard(6, "video", ot::core::trW(L"Video preferences"),
+                              ot::core::trW(L"YouTube video quality, official videos and mode memory"),
+                              ot::core::trW(L"youtube video quality official music video remember mode"));
+        addAction(video->body(), ot::core::trW(L"Preferred video quality"), ot::core::trW(L"Used when a video is selected for the current track."), L"720p",
                   "settings.video-quality", [this] {
             static constexpr int qualities[]{144, 240, 360, 480, 720, 1080, 1440, 2160};
             auto it = std::find(std::begin(qualities), std::end(qualities), state->videoQuality);
             state->videoQuality = it == std::end(qualities) ? 720 : *(it + 1 == std::end(qualities) ? std::begin(qualities) : it + 1);
             state->requestVideoSettingsChange = true;
         }, [this] { return std::to_wstring(state->videoQuality) + L"p"; });
-        addToggle(video->body(), L"Prefer official music videos", L"Prefer official artist or label uploads when available.",
+        addToggle(video->body(), ot::core::trW(L"Prefer official music videos"), ot::core::trW(L"Prefer official artist or label uploads when available."),
                   "settings.video-official", [this] { return state->videoOfficial; }, [this](bool value) {
             state->videoOfficial = value; state->requestVideoSettingsChange = true;
         });
-        addToggle(video->body(), L"Remember video mode", L"Restore the previous video mode next time.",
+        addToggle(video->body(), ot::core::trW(L"Remember video mode"), ot::core::trW(L"Restore the previous video mode next time."),
                   "settings.video-remember", [this] { return state->rememberVideoMode; }, [this](bool value) {
             state->rememberVideoMode = value; state->requestVideoSettingsChange = true;
         });
 
-        auto* lyrics = addCard(7, "lyrics", L"Lyrics",
-                               L"Providers, romanization, sidecars and Sync Studio",
-                               L"lyrics sources romanize download embed sync studio synced lyrics");
-        addToggle(lyrics->body(), L"Show lyrics", L"Look up lyrics for the playing track.", "settings.lyrics-enabled",
+        auto* lyrics = addCard(7, "lyrics", ot::core::trW(L"Lyrics"),
+                               ot::core::trW(L"Providers, romanization, sidecars and Sync Studio"),
+                               ot::core::trW(L"lyrics sources romanize download embed sync studio synced lyrics"));
+        addToggle(lyrics->body(), ot::core::trW(L"Show lyrics"), ot::core::trW(L"Look up lyrics for the playing track."), "settings.lyrics-enabled",
                   [this] { return state->lyricsEnabled; }, [this](bool value) {
             state->lyricsEnabled = value; state->requestLyricsSettingsChange = true;
         });
-        addToggle(lyrics->body(), L"Romanize lyrics", L"Show romanized text when a script conversion is available.",
+        addToggle(lyrics->body(), ot::core::trW(L"Romanize lyrics"), ot::core::trW(L"Show romanized text when a script conversion is available."),
                   "settings.lyrics-romanize", [this] { return state->lyricsRomanize; }, [this](bool value) {
             state->lyricsRomanize = value; state->requestToggleLyricsRomanize = true; state->requestLyricsSettingsChange = true;
         });
-        addAction(lyrics->body(), L"Translate lyrics to", L"Target language for inline lyrics translation.", L"Off",
+        addAction(lyrics->body(), ot::core::trW(L"Translate lyrics to"), ot::core::trW(L"Target language for inline lyrics translation."), ot::core::trW(L"Off"),
                   "settings.lyrics-translate-to", [this] {
             static constexpr std::array<std::string_view, 13> kTargets{
                 "", "en", "tr", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko", "zh"};
@@ -2241,17 +2242,17 @@ struct SettingsStudioPage::Impl {
             state->lyricsTranslateTo = std::string(kTargets[next]);
             state->requestLyricsSettingsChange = true;
         }, [this] {
-            if (state->lyricsTranslateTo.empty()) return std::wstring(L"Off");
-            if (state->lyricsTranslateTo == "zh") return std::wstring(L"简体中文 (zh)");
+            if (state->lyricsTranslateTo.empty()) return std::wstring(ot::core::trW(L"Off"));
+            if (state->lyricsTranslateTo == "zh") return std::wstring(ot::core::trW(L"简体中文 (zh)"));
             return ot::core::toWide(state->lyricsTranslateTo);
         });
-        addToggle(lyrics->body(), L"Embed lyrics in downloads", L"Include available lyric metadata in saved files.",
+        addToggle(lyrics->body(), ot::core::trW(L"Embed lyrics in downloads"), ot::core::trW(L"Include available lyric metadata in saved files."),
                   "settings.lyrics-downloads", [this] { return state->lyricsInDownloads; }, [this](bool value) {
             state->lyricsInDownloads = value; state->requestLyricsSettingsChange = true;
         });
         // D5-02: Per-source lyrics enable/disable toggle, WORD/LINE badges, Up/Down reorder, and Reset.
         for (std::size_t si = 0; si < 6; ++si) {
-            addAction(lyrics->body(), L"Lyric provider", L"Toggle source enabled or move up in priority.", L"Toggle",
+            addAction(lyrics->body(), ot::core::trW(L"Lyric provider"), ot::core::trW(L"Toggle source enabled or move up in priority."), ot::core::trW(L"Toggle"),
                       "settings.lyrics-source." + std::to_string(si), [this, si] {
                 auto list = ot::core::parseLyricsSourcesCsv(state->lyricsSources);
                 if (si < list.size()) {
@@ -2266,7 +2267,7 @@ struct SettingsStudioPage::Impl {
                 return std::to_wstring(si + 1) + L". " + e.label + (e.wordSynced ? L" [WORD] " : L" [LINE] ") +
                        (e.enabled ? L"\u2713 ON" : L"OFF");
             });
-            addAction(lyrics->body(), L"Move provider up", L"Raise this lyric provider's priority order.", L"\u2191 Move Up",
+            addAction(lyrics->body(), ot::core::trW(L"Move provider up"), ot::core::trW(L"Raise this lyric provider's priority order."), ot::core::trW(L"\u2191 Move Up"),
                       "settings.lyrics-source-up." + std::to_string(si), [this, si] {
                 auto list = ot::core::parseLyricsSourcesCsv(state->lyricsSources);
                 if (ot::core::moveLyricsSourceUp(list, si)) {
@@ -2275,22 +2276,22 @@ struct SettingsStudioPage::Impl {
                 }
             }, {}, [si] { return si > 0; });
         }
-        addAction(lyrics->body(), L"Reset lyric source order", L"Restore default provider priority and enabled flags.", L"Reset defaults",
+        addAction(lyrics->body(), ot::core::trW(L"Reset lyric source order"), ot::core::trW(L"Restore default provider priority and enabled flags."), ot::core::trW(L"Reset defaults"),
                   "settings.lyrics-sources-reset", [this] {
             state->lyricsSources = ot::core::defaultLyricsSourcesCsv();
             state->requestLyricsSettingsChange = true;
         });
-        addAction(lyrics->body(), L"Sync Studio", L"Edit timestamps, interpolate and save a local .lrc sidecar.", L"Open Sync Studio",
+        addAction(lyrics->body(), ot::core::trW(L"Sync Studio"), ot::core::trW(L"Edit timestamps, interpolate and save a local .lrc sidecar."), ot::core::trW(L"Open Sync Studio"),
                   "settings.open-sync-studio", [this] { state->route = Route::SyncStudio; });
 
-        auto* remote = addCard(8, "wifi", L"Phone remote & paired devices",
-                               L"QR pairing, LAN server port and device revocation",
-                               L"remote qr code pairing revoke phone server port");
-        addToggle(remote->body(), L"Enable phone remote", L"Allow devices on your local network to control playback.",
+        auto* remote = addCard(8, "wifi", ot::core::trW(L"Phone remote & paired devices"),
+                               ot::core::trW(L"QR pairing, LAN server port and device revocation"),
+                               ot::core::trW(L"remote qr code pairing revoke phone server port"));
+        addToggle(remote->body(), ot::core::trW(L"Enable phone remote"), ot::core::trW(L"Allow devices on your local network to control playback."),
                   "settings.remote-enabled", [this] { return state->remoteEnabled; }, [this](bool value) {
             state->remoteEnabled = value; state->requestRemoteSettingsChange = true;
         });
-        addTextField(remote->body(), L"Remote server port", L"48484 (1024-65535)", {5, true, false, true, false},
+        addTextField(remote->body(), ot::core::trW(L"Remote server port"), L"48484 (1024-65535)", {5, true, false, true, false},
             "settings.remote-port", [this](const std::wstring& v) { state->remotePortInput = v; state->remotePortError.clear(); },
             [this] {
                 if (const auto parsed = ot::core::parseValidRemotePort(ot::core::toUtf8(state->remotePortInput))) {
@@ -2305,17 +2306,17 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(portErr, [this] { return state->remotePortError; });
         dynamicVisibility.emplace_back(portErr, [this] { return !state->remotePortError.empty(); });
         remote->body().add<InlineQrPreview>(*state);
-        addAction(remote->body(), L"Pair a device", L"Show the enlarged QR code and pairing URL.", L"Show QR code",
+        addAction(remote->body(), ot::core::trW(L"Pair a device"), ot::core::trW(L"Show the enlarged QR code and pairing URL."), ot::core::trW(L"Show QR code"),
                   "settings.remote-qr", [this] {
             if (state->remoteQrMatrix.empty() && !state->remotePairingUrl.empty())
                 state->remoteQrMatrix = ot::remote::encodeQrCode(ot::core::toUtf8(state->remotePairingUrl));
             openShellOverlay(*state, ShellOverlayId::RemoteQr);
         }, {}, [this] { return state->remoteEnabled; });
-        addAction(remote->body(), L"Pairing code (8-char)", L"Human-readable 8-character code for manual entry on phone or browser.", L"Generate new code",
+        addAction(remote->body(), ot::core::trW(L"Pairing code (8-char)"), ot::core::trW(L"Human-readable 8-character code for manual entry on phone or browser."), ot::core::trW(L"Generate new code"),
                   "settings.remote-new-code", [this] { state->requestRemoteRotateSecret = true; }, [this] {
-            return state->remotePairingCode.empty() ? std::wstring(L"Generate new code") : (L"Code: " + state->remotePairingCode);
+            return state->remotePairingCode.empty() ? std::wstring(ot::core::trW(L"Generate new code")) : (L"Code: " + state->remotePairingCode);
         }, [this] { return state->remoteEnabled; });
-        addToggle(remote->body(), L"Play in this browser", L"Stream audio directly to the paired web browser client.",
+        addToggle(remote->body(), ot::core::trW(L"Play in this browser"), ot::core::trW(L"Stream audio directly to the paired web browser client."),
                   "settings.remote-web-player", [this] { return state->remoteWebPlayerEnabled; }, [this](bool value) {
             state->remoteWebPlayerEnabled = value;
             state->requestToggleRemoteWebPlayer = true;
@@ -2344,54 +2345,54 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(remoteStatus, [this] {
             if (!state->remoteError.empty()) return state->remoteError;
             if (!state->remoteUrl.empty()) return std::wstring(L"Remote URL: ") + state->remoteUrl;
-            return state->remoteRunning ? std::wstring(L"Phone remote is running.") : std::wstring(L"Phone remote is stopped.");
+            return state->remoteRunning ? std::wstring(ot::core::trW(L"Phone remote is running.")) : std::wstring(ot::core::trW(L"Phone remote is stopped."));
         });
 
-        auto* integrations = addCard(14, "link", L"Scrobbling & Discord RPC",
-            L"Last.fm, ListenBrainz, YouTube Music history and Discord status",
-            L"lastfm listenbrainz scrobble youtube music history sync likes playlists discord rich presence rpc private session");
-        addToggle(integrations->body(), L"Last.fm scrobbling", L"Send now-playing and scrobbles via Last.fm (suppressed during Private Session).",
+        auto* integrations = addCard(14, "link", ot::core::trW(L"Scrobbling & Discord RPC"),
+            ot::core::trW(L"Last.fm, ListenBrainz, YouTube Music history and Discord status"),
+            ot::core::trW(L"lastfm listenbrainz scrobble youtube music history sync likes playlists discord rich presence rpc private session"));
+        addToggle(integrations->body(), ot::core::trW(L"Last.fm scrobbling"), ot::core::trW(L"Send now-playing and scrobbles via Last.fm (suppressed during Private Session)."),
                   "settings.lastfm-enabled", [this] { return state->lastfmEnabled; }, [this](bool value) {
             state->lastfmEnabled = value; state->requestScrobbleSettingsChange = true;
         });
-        addTextField(integrations->body(), L"Last.fm API key", L"Paste Last.fm API key (DPAPI-protected)", {128, false, true, true, false},
+        addTextField(integrations->body(), ot::core::trW(L"Last.fm API key"), ot::core::trW(L"Paste Last.fm API key (DPAPI-protected)"), {128, false, true, true, false},
                      "settings.lastfm-apikey", [this](const std::wstring& v) { state->lastfmApiKeyInput = v; },
                      [this] { state->requestScrobbleSettingsChange = true; }, [](bool) {},
                      [this] { return state->lastfmApiKeyInput; });
-        addToggle(integrations->body(), L"ListenBrainz scrobbling", L"Submit listens to api.listenbrainz.org with offline retry queue.",
+        addToggle(integrations->body(), ot::core::trW(L"ListenBrainz scrobbling"), ot::core::trW(L"Submit listens to api.listenbrainz.org with offline retry queue."),
                   "settings.listenbrainz-enabled", [this] { return state->listenBrainzEnabled; }, [this](bool value) {
             state->listenBrainzEnabled = value; state->requestScrobbleSettingsChange = true;
         });
-        addTextField(integrations->body(), L"ListenBrainz user token", L"Paste ListenBrainz token", {128, false, true, true, false},
+        addTextField(integrations->body(), ot::core::trW(L"ListenBrainz user token"), ot::core::trW(L"Paste ListenBrainz token"), {128, false, true, true, false},
                      "settings.listenbrainz-token", [this](const std::wstring& v) { state->listenBrainzTokenInput = v; },
                      [this] { state->requestVerifyListenBrainz = true; }, [](bool) {},
                      [this] { return state->listenBrainzTokenInput; });
-        addAction(integrations->body(), L"Verify ListenBrainz token", L"Validate token against ListenBrainz API.", L"Verify token",
+        addAction(integrations->body(), ot::core::trW(L"Verify ListenBrainz token"), ot::core::trW(L"Validate token against ListenBrainz API."), ot::core::trW(L"Verify token"),
                   "settings.listenbrainz-verify", [this] { state->requestVerifyListenBrainz = true; });
-        addTextField(integrations->body(), L"Scrobble import username", L"Last.fm or ListenBrainz username", {128, false, false, true, false},
+        addTextField(integrations->body(), ot::core::trW(L"Scrobble import username"), ot::core::trW(L"Last.fm or ListenBrainz username"), {128, false, false, true, false},
                      "settings.scrobble-import-user", [this](const std::wstring& v) { state->scrobbleApiUsernameInput = v; },
                      {}, [](bool) {}, [this] { return state->scrobbleApiUsernameInput; });
-        addAction(integrations->body(), L"Import Last.fm history (API)", L"Fetch recent scrobbles from Last.fm API into Listening Stats.", L"Import Last.fm",
+        addAction(integrations->body(), ot::core::trW(L"Import Last.fm history (API)"), ot::core::trW(L"Fetch recent scrobbles from Last.fm API into Listening Stats."), ot::core::trW(L"Import Last.fm"),
                   "settings.scrobble-import-lastfm", [this] { state->requestImportLastfmApi = true; });
-        addAction(integrations->body(), L"Import ListenBrainz history (API)", L"Fetch listens from ListenBrainz API into Listening Stats.", L"Import ListenBrainz",
+        addAction(integrations->body(), ot::core::trW(L"Import ListenBrainz history (API)"), ot::core::trW(L"Fetch listens from ListenBrainz API into Listening Stats."), ot::core::trW(L"Import ListenBrainz"),
                   "settings.scrobble-import-lb", [this] { state->requestImportListenBrainzApi = true; });
         auto* scrobbleInfo = integrations->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         scrobbleInfo->setWrap(true, 3);
         dynamicLabels.emplace_back(scrobbleInfo, [this] {
-            if (state->privateSessionActive) return std::wstring(L"Private Session active — scrobbling, YTM history, and Discord RPC are paused.");
+            if (state->privateSessionActive) return std::wstring(ot::core::trW(L"Private Session active — scrobbling, YTM history, and Discord RPC are paused."));
             return state->scrobbleStatus.empty() ? std::wstring(L"Offline queue: ") + std::to_wstring(state->scrobbleQueuedCount) + L" track(s)" : state->scrobbleStatus;
         });
-        addToggle(integrations->body(), L"YouTube Music history scrobbling", L"Report plays to YouTube Music watch history using SAPISIDHASH cookie.",
+        addToggle(integrations->body(), ot::core::trW(L"YouTube Music history scrobbling"), ot::core::trW(L"Report plays to YouTube Music watch history using SAPISIDHASH cookie."),
                   "settings.ytm-history", [this] { return state->ytmHistoryEnabled; }, [this](bool value) {
             state->ytmHistoryEnabled = value; state->requestYtmSettingsChange = true;
         });
-        addTextField(integrations->body(), L"YouTube Music auth cookie", L"Paste SAPISID cookie header", {4096, false, true, true, false},
+        addTextField(integrations->body(), ot::core::trW(L"YouTube Music auth cookie"), ot::core::trW(L"Paste SAPISID cookie header"), {4096, false, true, true, false},
                      "settings.ytm-cookie", [this](const std::wstring& v) { state->ytmCookieInput = v; },
                      [this] { state->requestYtmSettingsChange = true; }, [](bool) {},
                      [this] { return state->ytmCookieInput; });
-        addAction(integrations->body(), L"Preview YTM likes & playlists sync", L"Inspect new likes and playlists before one-way import.", L"Preview sync",
+        addAction(integrations->body(), ot::core::trW(L"Preview YTM likes & playlists sync"), ot::core::trW(L"Inspect new likes and playlists before one-way import."), ot::core::trW(L"Preview sync"),
                   "settings.ytm-preview", [this] { state->requestYtmPreviewSync = true; });
-        addAction(integrations->body(), L"Apply YTM one-way sync", L"Import selected likes and playlists idempotently into OmniTune.", L"Sync now",
+        addAction(integrations->body(), ot::core::trW(L"Apply YTM one-way sync"), ot::core::trW(L"Import selected likes and playlists idempotently into OmniTune."), ot::core::trW(L"Sync now"),
                   "settings.ytm-apply", [this] { state->requestYtmApplySync = true; });
         auto* ytmInfo = integrations->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         ytmInfo->setWrap(true, 3);
@@ -2399,11 +2400,11 @@ struct SettingsStudioPage::Impl {
             return !state->ytmPreviewSummary.empty() ? state->ytmPreviewSummary : state->ytmSyncStatus;
         });
         dynamicVisibility.emplace_back(ytmInfo, [this] { return !state->ytmPreviewSummary.empty() || !state->ytmSyncStatus.empty(); });
-        addToggle(integrations->body(), L"Discord Rich Presence", L"Publish current track to local Discord IPC pipe (cleared during Private Session).",
+        addToggle(integrations->body(), ot::core::trW(L"Discord Rich Presence"), ot::core::trW(L"Publish current track to local Discord IPC pipe (cleared during Private Session)."),
                   "settings.discord-enabled", [this] { return state->discordEnabled; }, [this](bool value) {
             state->discordEnabled = value; state->requestDiscordSettingsChange = true;
         });
-        addTextField(integrations->body(), L"Discord Application ID", L"17–20 digit numeric App ID", {24, true, false, true, false},
+        addTextField(integrations->body(), ot::core::trW(L"Discord Application ID"), ot::core::trW(L"17–20 digit numeric App ID"), {24, true, false, true, false},
                      "settings.discord-appid", [this](const std::wstring& v) { state->discordAppIdInput = v; },
                      [this] { state->requestDiscordSettingsChange = true; }, [](bool) {},
                      [this] { return state->discordAppIdInput; });
@@ -2412,21 +2413,21 @@ struct SettingsStudioPage::Impl {
         dynamicLabels.emplace_back(discordInfo, [this] { return state->discordStatus; });
         dynamicVisibility.emplace_back(discordInfo, [this] { return !state->discordStatus.empty(); });
 
-        auto* storage = addCard(15, "cache", L"Storage & Cache",
-                                L"Image, catalog, song audio cache and crash diagnostics",
-                                L"storage cache disk image catalog audio song cache crash reports clear");
+        auto* storage = addCard(15, "cache", ot::core::trW(L"Storage & Cache"),
+                                ot::core::trW(L"Image, catalog, song audio cache and crash diagnostics"),
+                                ot::core::trW(L"storage cache disk image catalog audio song cache crash reports clear"));
         auto* storageSum = storage->body().add<Label>(L"", gfx::type::caption, Tone::Secondary);
         storageSum->setWrap(true, 3);
         dynamicLabels.emplace_back(storageSum, [this] {
-            return state->storageSummaryText.empty() ? std::wstring(L"Calculating local cache usage…") : state->storageSummaryText;
+            return state->storageSummaryText.empty() ? std::wstring(ot::core::trW(L"Calculating local cache usage…")) : state->storageSummaryText;
         });
-        addAction(storage->body(), L"Image cache", L"Cached album artwork, artist portraits, and thumbnails.", L"Clear image cache",
+        addAction(storage->body(), ot::core::trW(L"Image cache"), ot::core::trW(L"Cached album artwork, artist portraits, and thumbnails."), ot::core::trW(L"Clear image cache"),
                   "settings.clear-image-cache", [this] { state->requestClearImageCache = true; },
-                  [this] { return state->imageCacheSizeText.empty() ? std::wstring(L"Clear image cache") : (L"Clear (" + state->imageCacheSizeText + L")"); });
-        addAction(storage->body(), L"Catalog cache", L"Cached browse shelves, search pages, and metadata responses.", L"Clear catalog cache",
+                  [this] { return state->imageCacheSizeText.empty() ? std::wstring(ot::core::trW(L"Clear image cache")) : (L"Clear (" + state->imageCacheSizeText + L")"); });
+        addAction(storage->body(), ot::core::trW(L"Catalog cache"), ot::core::trW(L"Cached browse shelves, search pages, and metadata responses."), ot::core::trW(L"Clear catalog cache"),
                   "settings.clear-catalog-cache", [this] { state->requestClearCatalogCache = true; },
-                  [this] { return state->catalogCacheSizeText.empty() ? std::wstring(L"Clear catalog cache") : (L"Clear (" + state->catalogCacheSizeText + L")"); });
-        addAction(storage->body(), L"Song cache cap", L"Maximum disk size for streamed audio segments.", L"1024 MB",
+                  [this] { return state->catalogCacheSizeText.empty() ? std::wstring(ot::core::trW(L"Clear catalog cache")) : (L"Clear (" + state->catalogCacheSizeText + L")"); });
+        addAction(storage->body(), ot::core::trW(L"Song cache cap"), ot::core::trW(L"Maximum disk size for streamed audio segments."), ot::core::trW(L"1024 MB"),
                   "settings.audio-cache-cap", [this] {
             static constexpr std::array<int, 5> kCaps{256, 512, 1024, 2048, 4096};
             const auto it = std::find(kCaps.begin(), kCaps.end(), state->audioCacheMb);
@@ -2434,41 +2435,41 @@ struct SettingsStudioPage::Impl {
             state->audioCacheMb = kCaps[next];
             state->requestStorageSettingsChange = true;
         }, [this] { return std::to_wstring(state->audioCacheMb) + L" MB"; });
-        addAction(storage->body(), L"Song audio cache", L"Delete cached streamed audio segments to reclaim disk space.", L"Clear song cache",
+        addAction(storage->body(), ot::core::trW(L"Song audio cache"), ot::core::trW(L"Delete cached streamed audio segments to reclaim disk space."), ot::core::trW(L"Clear song cache"),
                   "settings.clear-audio-cache", [this] { state->requestClearAudioCache = true; },
-                  [this] { return state->audioCacheSizeText.empty() ? std::wstring(L"Clear song cache") : (L"Clear (" + state->audioCacheSizeText + L")"); });
-        addAction(storage->body(), L"Crash reports", L"Open the local crash reports and diagnostics folder.", L"Open folder",
+                  [this] { return state->audioCacheSizeText.empty() ? std::wstring(ot::core::trW(L"Clear song cache")) : (L"Clear (" + state->audioCacheSizeText + L")"); });
+        addAction(storage->body(), ot::core::trW(L"Crash reports"), ot::core::trW(L"Open the local crash reports and diagnostics folder."), ot::core::trW(L"Open folder"),
                   "settings.open-crash-reports", [this] { state->requestOpenCrashReportsFolder = true; },
-                  [this] { return state->crashReportsSummaryText.empty() ? std::wstring(L"Open folder") : state->crashReportsSummaryText; });
+                  [this] { return state->crashReportsSummaryText.empty() ? std::wstring(ot::core::trW(L"Open folder")) : state->crashReportsSummaryText; });
 
-        auto* updates = addCard(9, "info", L"About & Updates",
-                                L"Version, release notes, update checks and uninstall",
-                                L"application version credits update check download cancel skip release notes uninstall");
+        auto* updates = addCard(9, "info", ot::core::trW(L"About & Updates"),
+                                ot::core::trW(L"Version, release notes, update checks and uninstall"),
+                                ot::core::trW(L"application version credits update check download cancel skip release notes uninstall"));
         auto* versionRow = updates->body().add<Label>(L"", gfx::type::body, Tone::Primary);
         dynamicLabels.emplace_back(versionRow, [this] { return state->appVersionText; });
         addStatus(updates->body(), L"Built with native C++20, Win32, Direct2D/DirectWrite, WASAPI, and FFmpeg/miniaudio.");
         auto* lastCheckLbl = updates->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         dynamicLabels.emplace_back(lastCheckLbl, [this] { return L"Last checked: " + state->lastUpdateCheckText; });
-        addToggle(updates->body(), L"Check for updates", L"Notify when a newer release is available.",
+        addToggle(updates->body(), ot::core::trW(L"Check for updates"), ot::core::trW(L"Notify when a newer release is available."),
                   "settings.update-enabled", [this] { return state->updateCheckEnabled; }, [this](bool value) {
             state->updateCheckEnabled = value; state->requestUpdateCheckSettingChange = true;
         });
         updates->body().add<UpdateProgressBar>(*state);
-        addAction(updates->body(), L"Application update", L"Check, download, or cancel an available update.", L"Check now",
+        addAction(updates->body(), ot::core::trW(L"Application update"), ot::core::trW(L"Check, download, or cancel an available update."), ot::core::trW(L"Check now"),
                   "settings.update-action", [this] {
             if (state->updateDownloading) state->requestUpdateCancel = true;
             else if (state->updateAvailable) state->requestUpdateDownload = true;
             else if (!state->updateBusy) state->requestUpdateCheck = true;
         }, [this] {
-            if (state->updateDownloading) return std::wstring(L"Cancel download");
+            if (state->updateDownloading) return std::wstring(ot::core::trW(L"Cancel download"));
             if (state->updateAvailable) return std::wstring(L"Download ") + state->updateVersion;
-            return state->updateBusy ? std::wstring(L"Checking…") : std::wstring(L"Check now");
+            return state->updateBusy ? std::wstring(ot::core::trW(L"Checking…")) : std::wstring(ot::core::trW(L"Check now"));
         }, [this] { return !state->updateBusy || state->updateDownloading || state->updateAvailable; });
-        addAction(updates->body(), L"Release notes", L"Open the changelog for the latest OmniTune release.", L"View release notes",
+        addAction(updates->body(), ot::core::trW(L"Release notes"), ot::core::trW(L"Open the changelog for the latest OmniTune release."), ot::core::trW(L"View release notes"),
                   "settings.update-release-notes", [this] { state->requestOpenReleaseNotes = true; });
-        addAction(updates->body(), L"Skip this release", L"Hide the currently offered version.", L"Skip version",
+        addAction(updates->body(), ot::core::trW(L"Skip this release"), ot::core::trW(L"Hide the currently offered version."), ot::core::trW(L"Skip version"),
                   "settings.update-skip", [this] { state->requestUpdateSkip = true; }, {}, [this] { return state->updateAvailable; });
-        addAction(updates->body(), L"Uninstall OmniTune", L"Remove OmniTune cleanly with an option to keep or delete user data.", L"Uninstall…",
+        addAction(updates->body(), ot::core::trW(L"Uninstall OmniTune"), ot::core::trW(L"Remove OmniTune cleanly with an option to keep or delete user data."), ot::core::trW(L"Uninstall…"),
                   "settings.uninstall", [this] { state->requestOpenUninstallDialog = true; });
         auto* updateStatus = updates->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         updateStatus->setWrap(true, 4);
@@ -2481,26 +2482,26 @@ struct SettingsStudioPage::Impl {
 
     void buildEqualizer() {
         page->body().setGap(6.0f);
-        page->body().add<Label>(L"Equalizer", gfx::type::displayM.withSize(42.0f), Tone::Primary);
-        addAction(page->body(), L"Settings", L"Return to settings.", L"Back to Settings", "equalizer.back-to-settings",
+        page->body().add<Label>(ot::core::trW(L"Equalizer"), gfx::type::displayM.withSize(42.0f), Tone::Primary);
+        addAction(page->body(), ot::core::trW(L"Settings"), ot::core::trW(L"Return to settings."), ot::core::trW(L"Back to Settings"), "equalizer.back-to-settings",
                   [this] { state->route = Route::Settings; });
-        addToggle(page->body(), L"10-band equalizer", L"Apply device-specific gain adjustments to playback.",
+        addToggle(page->body(), ot::core::trW(L"10-band equalizer"), ot::core::trW(L"Apply device-specific gain adjustments to playback."),
                   "equalizer.enabled", [this] { return state->eqEnabled; }, [this](bool value) {
             state->eqEnabled = value; state->requestEqSettingsChange = true;
         });
         // D6-07: 15-preset EQ dropdown selector menu.
-        addAction(page->body(), L"Preset", L"Open the 15-preset equalizer dropdown menu.", L"Flat",
+        addAction(page->body(), ot::core::trW(L"Preset"), ot::core::trW(L"Open the 15-preset equalizer dropdown menu."), ot::core::trW(L"Flat"),
                   "equalizer.preset", [this] {
             state->eqPresetMenuOpen = !state->eqPresetMenuOpen;
         }, [this] {
             const auto index = ot::audio::findEqPresetIndex(state->eqPreset);
             const std::wstring base = index < ot::audio::kEqPresets.size()
                 ? std::wstring(L"Preset: ") + ot::audio::kEqPresets[index].label
-                : std::wstring(L"Preset: Custom");
+                : std::wstring(ot::core::trW(L"Preset: Custom"));
             return base + (state->eqPresetMenuOpen ? L" \u25B4" : L" \u25BE");
         });
         for (std::size_t pi = 0; pi < ot::audio::kEqPresets.size(); ++pi) {
-            auto* pBtn = addAction(page->body(), ot::audio::kEqPresets[pi].label, L"Apply this 10-band EQ curve.",
+            auto* pBtn = addAction(page->body(), ot::audio::kEqPresets[pi].label, ot::core::trW(L"Apply this 10-band EQ curve."),
                                    ot::audio::kEqPresets[pi].label, "equalizer.preset." + std::to_string(pi), [this, pi] {
                 state->eqPreset = ot::audio::kEqPresets[pi].id;
                 state->eqGainsDb = ot::audio::kEqPresets[pi].gainsDb;
@@ -2509,7 +2510,7 @@ struct SettingsStudioPage::Impl {
             });
             dynamicVisibility.emplace_back(pBtn->parent(), [this] { return state->eqPresetMenuOpen; });
         }
-        addAction(page->body(), L"Reset equalizer", L"Set preamp and all ten bands to zero.", L"Reset", "equalizer.reset",
+        addAction(page->body(), ot::core::trW(L"Reset equalizer"), ot::core::trW(L"Set preamp and all ten bands to zero."), ot::core::trW(L"Reset"), "equalizer.reset",
                   [this] {
             state->eqPreset = "flat"; state->eqPreampDb = 0.0f; state->eqGainsDb.fill(0.0f);
             state->requestEqSettingsChange = true;
@@ -2524,7 +2525,7 @@ struct SettingsStudioPage::Impl {
         page->body().add<EqResponsePlot>(*state);
         page->body().add<BandBank>(*state);
 
-        auto* autoEqTitle = page->body().add<Label>(L"Headphone correction", gfx::type::title, Tone::Primary);
+        auto* autoEqTitle = page->body().add<Label>(ot::core::trW(L"Headphone correction"), gfx::type::title, Tone::Primary);
         dynamicVisibility.emplace_back(autoEqTitle, [this] { return true; });
         auto* searchRow = page->body().add<TextFieldRow>(L"AutoEq profile search", L"Search headphone and IEM profiles",
             TextBox::Config{128, false, false, false, false}, "equalizer.autoeq-search",
@@ -2565,15 +2566,15 @@ struct SettingsStudioPage::Impl {
             return state->autoEqActiveProfile.empty() ? L"No correction profile selected"
                                                        : L"Applied to this output: " + state->autoEqActiveProfile;
         });
-        auto* sourcePage = addAction(page->body(), L"AutoEq measurement", L"Open the selected profile's source page.",
-            L"Open source page", "equalizer.autoeq-source", [this] { state->requestOpenAutoEqProfilePage = true; },
+        auto* sourcePage = addAction(page->body(), ot::core::trW(L"AutoEq measurement"), ot::core::trW(L"Open the selected profile's source page."),
+            ot::core::trW(L"Open source page"), "equalizer.autoeq-source", [this] { state->requestOpenAutoEqProfilePage = true; },
             {}, [this] { return !state->autoEqActiveProfilePath.empty(); });
         dynamicVisibility.emplace_back(sourcePage, [this] { return !state->autoEqActiveProfilePath.empty(); });
         auto* autoEqStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         autoEqStatus->setWrap(true, 3);
         dynamicLabels.emplace_back(autoEqStatus, [this] {
-            if (state->autoEqProfileLoading) return std::wstring(L"Loading and applying profile…");
-            if (state->autoEqSearching) return std::wstring(L"Searching AutoEq catalog…");
+            if (state->autoEqProfileLoading) return std::wstring(ot::core::trW(L"Loading and applying profile…"));
+            if (state->autoEqSearching) return std::wstring(ot::core::trW(L"Searching AutoEq catalog…"));
             return state->autoEqStatus;
         });
         for (std::size_t i = 0; i < 3; ++i) {
@@ -2596,12 +2597,12 @@ struct SettingsStudioPage::Impl {
             });
         }
         // D6-12: Dedicated AutoEq catalog browser toggle, form-factor filter, and filter count/preamp readout.
-        addAction(page->body(), L"Browse AutoEq catalog", L"Filter by form factor (Over-ear / In-ear / Earbud) and inspect filter count & preamp.",
-                  L"Open browser", "equalizer.autoeq-browser", [this] {
+        addAction(page->body(), ot::core::trW(L"Browse AutoEq catalog"), ot::core::trW(L"Filter by form factor (Over-ear / In-ear / Earbud) and inspect filter count & preamp."),
+                  ot::core::trW(L"Open browser"), "equalizer.autoeq-browser", [this] {
             state->autoEqBrowserOpen = !state->autoEqBrowserOpen;
             if (state->autoEqBrowserOpen) { state->autoEqSuggestionsOpen = true; state->requestAutoEqSearch = true; }
-        }, [this] { return state->autoEqBrowserOpen ? std::wstring(L"Close browser") : std::wstring(L"Browse catalog (120+)"); });
-        addAction(page->body(), L"Form factor filter", L"Cycle All / Over-ear / In-ear / Earbud profiles.", L"All",
+        }, [this] { return state->autoEqBrowserOpen ? std::wstring(ot::core::trW(L"Close browser")) : std::wstring(ot::core::trW(L"Browse catalog (120+)")); });
+        addAction(page->body(), ot::core::trW(L"Form factor filter"), ot::core::trW(L"Cycle All / Over-ear / In-ear / Earbud profiles."), ot::core::trW(L"All"),
                   "equalizer.autoeq-formfactor", [this] {
             static constexpr std::array<std::string_view, 4> kForms{"All", "Over-ear", "In-ear", "Earbud"};
             const auto it = std::find(kForms.begin(), kForms.end(), state->autoEqFormFactorFilter);
@@ -2616,17 +2617,17 @@ struct SettingsStudioPage::Impl {
                           state->autoEqFilterCount, state->autoEqPreampDb, state->autoEqResults.size());
             return std::wstring(buf);
         });
-        addAction(page->body(), L"Import AutoEq profile", L"Import a local Equalizer APO text profile.", L"Import .txt",
+        addAction(page->body(), ot::core::trW(L"Import AutoEq profile"), ot::core::trW(L"Import a local Equalizer APO text profile."), ot::core::trW(L"Import .txt"),
                   "equalizer.autoeq-import", [this] { state->requestImportAutoEqProfile = true; });
-        addAction(page->body(), L"Clear headphone correction", L"Unbind the AutoEq profile for this output.", L"Clear",
+        addAction(page->body(), ot::core::trW(L"Clear headphone correction"), ot::core::trW(L"Unbind the AutoEq profile for this output."), ot::core::trW(L"Clear"),
                   "equalizer.autoeq-clear", [this] { if (!state->autoEqActiveProfile.empty()) state->requestClearAutoEqProfile = true; },
                   {}, [this] { return !state->autoEqActiveProfile.empty(); });
     }
 
     void buildThemeStudio() {
         page->body().setGap(4.0f);
-        page->body().add<Label>(L"Theme Studio", gfx::type::displayM.withSize(42.0f), Tone::Primary);
-        addAction(page->body(), L"Theme mode", L"Cycle between System, Light and Dark appearance.", L"System",
+        page->body().add<Label>(ot::core::trW(L"Theme Studio"), gfx::type::displayM.withSize(42.0f), Tone::Primary);
+        addAction(page->body(), ot::core::trW(L"Theme mode"), ot::core::trW(L"Cycle between System, Light and Dark appearance."), L"System",
                   "theme-studio.mode", [this] {
             state->themeMode = (std::clamp(state->themeMode, 0, 2) + 1) % 3;
             state->requestThemeChange = true;
@@ -2634,7 +2635,7 @@ struct SettingsStudioPage::Impl {
             return state->themeMode == 1 ? L"Light" : state->themeMode == 2 ? L"System" : L"Dark";
         });
         // D9-13: Visual Theme Gallery with mini-app preview tiles & active dot.
-        auto* galleryTitle = page->body().add<Label>(L"Theme gallery", gfx::type::sectionTitle, Tone::Primary);
+        auto* galleryTitle = page->body().add<Label>(ot::core::trW(L"Theme gallery"), gfx::type::sectionTitle, Tone::Primary);
         page->body().setSpacingBefore(galleryTitle, 24.0f);
         struct PresetSwatch { std::wstring_view name; std::string_view key; gfx::Color bg; gfx::Color surface; gfx::Color accent; gfx::Color text; };
         static const std::array<PresetSwatch, 6> kDarkSwatches{{
@@ -2671,7 +2672,7 @@ struct SettingsStudioPage::Impl {
         }
         auto* userThemesLabel = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         dynamicLabels.emplace_back(userThemesLabel, [this] {
-            if (state->savedCustomThemeNames.empty()) return std::wstring(L"Saved custom themes: none yet (create one below).");
+            if (state->savedCustomThemeNames.empty()) return std::wstring(ot::core::trW(L"Saved custom themes: none yet (create one below)."));
             std::wstring out = L"Saved custom themes: ";
             for (std::size_t i = 0; i < state->savedCustomThemeNames.size(); ++i) {
                 if (i > 0) out += L" · ";
@@ -2681,16 +2682,16 @@ struct SettingsStudioPage::Impl {
         });
 
         // D9-15: Accent source (Dynamic / Fixed / Theme) + quick swatches + live contrast ratio + Apply/Cancel.
-        auto* accentTitle = page->body().add<Label>(L"Accent & contrast", gfx::type::sectionTitle, Tone::Primary);
+        auto* accentTitle = page->body().add<Label>(ot::core::trW(L"Accent & contrast"), gfx::type::sectionTitle, Tone::Primary);
         page->body().setSpacingBefore(accentTitle, 24.0f);
-        addAction(page->body(), L"Accent source", L"Follow album artwork (Dynamic), active theme palette, or a fixed custom accent.", L"Dynamic",
+        addAction(page->body(), ot::core::trW(L"Accent source"), ot::core::trW(L"Follow album artwork (Dynamic), active theme palette, or a fixed custom accent."), ot::core::trW(L"Dynamic"),
                   "theme-studio.accent-source", [this] {
             state->accentMode = (std::clamp(state->accentMode, 0, 2) + 1) % 3;
             state->requestThemeChange = true;
         }, [this] {
-            if (state->accentMode == 0) return std::wstring(L"Dynamic (Cover)");
-            if (state->accentMode == 1) return std::wstring(L"Fixed");
-            return std::wstring(L"Theme");
+            if (state->accentMode == 0) return std::wstring(ot::core::trW(L"Dynamic (Cover)"));
+            if (state->accentMode == 1) return std::wstring(ot::core::trW(L"Fixed"));
+            return std::wstring(ot::core::trW(L"Theme"));
         });
         static constexpr std::array<std::pair<std::wstring_view, uint32_t>, 5> kQuickAccents{{
             {L"Chrome", 0xE8E8EBu}, {L"Volt", 0xDDFF47u}, {L"Ember", 0xFF5C3Au},
@@ -2698,7 +2699,7 @@ struct SettingsStudioPage::Impl {
         }};
         for (std::size_t i = 0; i < kQuickAccents.size(); ++i) {
             const auto [swName, rgb] = kQuickAccents[i];
-            addAction(page->body(), L"Quick swatch", L"Apply a preset accent color in Fixed mode.", std::wstring(swName),
+            addAction(page->body(), ot::core::trW(L"Quick swatch"), ot::core::trW(L"Apply a preset accent color in Fixed mode."), std::wstring(swName),
                       "theme-studio.swatch." + std::to_string(i), [this, rgb] {
                 state->accentMode = 1;
                 state->theme.accent = gfx::Color::rgb(rgb);
@@ -2723,58 +2724,58 @@ struct SettingsStudioPage::Impl {
         });
         addStatus(page->body(), L"Use the arrow keys to adjust saturation and value. Hold Shift with Left or Right to change hue.");
         page->body().add<AccentPicker>(*state);
-        addAction(page->body(), L"Apply accent", L"Persist the selected accent color.", L"Apply",
+        addAction(page->body(), ot::core::trW(L"Apply accent"), ot::core::trW(L"Persist the selected accent color."), ot::core::trW(L"Apply"),
                   "theme-studio.accent-apply", [this] { state->accentDirty = false; state->requestAccentApply = true; });
-        addAction(page->body(), L"Revert accent", L"Cancel unsaved accent edits and restore the previous accent.", L"Cancel",
+        addAction(page->body(), ot::core::trW(L"Revert accent"), ot::core::trW(L"Cancel unsaved accent edits and restore the previous accent."), ot::core::trW(L"Cancel"),
                   "theme-studio.accent-cancel", [this] { state->accentDirty = false; state->requestAccentCancel = true; });
 
         // D9-16: Corner roundness slider (0-16 px + live DWM window corners).
-        auto* cornersTitle = page->body().add<Label>(L"Corners & motion", gfx::type::sectionTitle, Tone::Primary);
+        auto* cornersTitle = page->body().add<Label>(ot::core::trW(L"Corners & motion"), gfx::type::sectionTitle, Tone::Primary);
         page->body().setSpacingBefore(cornersTitle, 24.0f);
         page->body().add<CornerRadiusSlider>(*state);
-        addToggle(page->body(), L"Grain texture", L"Add subtle grain to the background material.", "theme-studio.grain",
+        addToggle(page->body(), ot::core::trW(L"Grain texture"), ot::core::trW(L"Add subtle grain to the background material."), "theme-studio.grain",
                   [this] { return state->grainEnabled; }, [this](bool value) {
             state->grainEnabled = value; state->requestThemeChange = true;
         });
-        addToggle(page->body(), L"Reduced motion", L"Limit decorative movement and page transitions.", "theme-studio.reduce-motion",
+        addToggle(page->body(), ot::core::trW(L"Reduced motion"), ot::core::trW(L"Limit decorative movement and page transitions."), "theme-studio.reduce-motion",
                   [this] { return state->reduceMotion; }, [this](bool value) {
             state->reduceMotion = value; state->requestThemeChange = true;
         });
-        addToggle(page->body(), L"Wavy seek bar", L"Animate a smooth sine-wave seek bar while playing.", "theme-studio.seek-wave",
+        addToggle(page->body(), ot::core::trW(L"Wavy seek bar"), ot::core::trW(L"Animate a smooth sine-wave seek bar while playing."), "theme-studio.seek-wave",
                   [this] { return state->seekWaveEnabled; }, [this](bool value) {
             state->seekWaveEnabled = value; state->requestThemeChange = true;
         });
-        addToggle(page->body(), L"Edge light", L"Show a subtle traveling accent glow along the window edge while playing.", "theme-studio.edge-light",
+        addToggle(page->body(), ot::core::trW(L"Edge light"), ot::core::trW(L"Show a subtle traveling accent glow along the window edge while playing."), "theme-studio.edge-light",
                   [this] { return state->edgeLightEnabled; }, [this](bool value) {
             state->edgeLightEnabled = value; state->requestThemeChange = true;
         });
-        addToggle(page->body(), L"Page transitions", L"Animate navigation transitions between routes.", "theme-studio.page-transitions",
+        addToggle(page->body(), ot::core::trW(L"Page transitions"), ot::core::trW(L"Animate navigation transitions between routes."), "theme-studio.page-transitions",
                   [this] { return state->pageTransitionsEnabled; }, [this](bool value) {
             state->pageTransitionsEnabled = value; state->requestThemeChange = true;
         });
-        addToggle(page->body(), L"Compact lists", L"Use tighter vertical spacing for track tables.", "theme-studio.compact-lists",
+        addToggle(page->body(), ot::core::trW(L"Compact lists"), ot::core::trW(L"Use tighter vertical spacing for track tables."), "theme-studio.compact-lists",
                   [this] { return state->compactLists; }, [this](bool value) {
             state->compactLists = value; state->requestThemeChange = true;
         });
-        addToggle(page->body(), L"Mica backdrop", L"Enable Windows 11 Mica translucent window backdrop.", "theme-studio.mica-backdrop",
+        addToggle(page->body(), ot::core::trW(L"Mica backdrop"), ot::core::trW(L"Enable Windows 11 Mica translucent window backdrop."), "theme-studio.mica-backdrop",
                   [this] { return state->micaBackdropEnabled; }, [this](bool value) {
             state->micaBackdropEnabled = value; state->requestThemeChange = true;
         });
 
         // D9-17: System + bundled UI Font picker with search and live preview.
-        auto* fontTitle = page->body().add<Label>(L"Interface font", gfx::type::sectionTitle, Tone::Primary);
+        auto* fontTitle = page->body().add<Label>(ot::core::trW(L"Interface font"), gfx::type::sectionTitle, Tone::Primary);
         page->body().setSpacingBefore(fontTitle, 24.0f);
-        addTextField(page->body(), L"Search fonts", L"Filter bundled & installed Windows fonts…", {64, false, false, false, false},
+        addTextField(page->body(), ot::core::trW(L"Search fonts"), ot::core::trW(L"Filter bundled & installed Windows fonts…"), {64, false, false, false, false},
                      "theme-studio.font-search", [this](const std::wstring& v) { state->fontSearchQuery = v; },
                      [] {}, [](bool) {}, [this] { return state->fontSearchQuery; });
         auto* fontPreview = page->body().add<Label>(L"", gfx::type::body, Tone::Secondary);
         dynamicLabels.emplace_back(fontPreview, [this] {
             const auto& matches = matchingFonts();
-            const std::wstring active = state->uiFont.empty() ? std::wstring(L"Bricolage Grotesque") : state->uiFont;
+            const std::wstring active = state->uiFont.empty() ? std::wstring(ot::core::trW(L"Bricolage Grotesque")) : state->uiFont;
             return L"Active font: " + active + L" · " + std::to_wstring(matches.size()) + L" matching fonts — The quick brown fox jumps over 123 BPM";
         });
         for (std::size_t slot = 0; slot < 6; ++slot) {
-            auto* btn = addAction(page->body(), L"Font choice", L"Apply this font family across OmniTune.", L"Bricolage Grotesque",
+            auto* btn = addAction(page->body(), ot::core::trW(L"Font choice"), ot::core::trW(L"Apply this font family across OmniTune."), ot::core::trW(L"Bricolage Grotesque"),
                                   "theme-studio.font." + std::to_string(slot), [this, slot] {
                 const auto& matches = matchingFonts();
                 if (slot < matches.size()) {
@@ -2793,21 +2794,21 @@ struct SettingsStudioPage::Impl {
         }
 
         // D9-14: 5-color Custom Theme Editor with live WCAG 4.5:1 AA contrast check and JSON import/export.
-        auto* customTitle = page->body().add<Label>(L"Custom Theme Editor (5-color)", gfx::type::sectionTitle, Tone::Primary);
+        auto* customTitle = page->body().add<Label>(ot::core::trW(L"Custom Theme Editor (5-color)"), gfx::type::sectionTitle, Tone::Primary);
         page->body().setSpacingBefore(customTitle, 24.0f);
-        addTextField(page->body(), L"Background hex", L"#0F0D0B", {7, false, false, true, false}, "theme-studio.custom-bg",
+        addTextField(page->body(), ot::core::trW(L"Background hex"), L"#0F0D0B", {7, false, false, true, false}, "theme-studio.custom-bg",
                      [this](const std::wstring& v) { state->customThemeBg = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeBg; });
-        addTextField(page->body(), L"Surface hex", L"#161311", {7, false, false, true, false}, "theme-studio.custom-surface",
+        addTextField(page->body(), ot::core::trW(L"Surface hex"), L"#161311", {7, false, false, true, false}, "theme-studio.custom-surface",
                      [this](const std::wstring& v) { state->customThemeSurface = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeSurface; });
-        addTextField(page->body(), L"Accent hex", L"#E8E8EB", {7, false, false, true, false}, "theme-studio.custom-accent",
+        addTextField(page->body(), ot::core::trW(L"Accent hex"), L"#E8E8EB", {7, false, false, true, false}, "theme-studio.custom-accent",
                      [this](const std::wstring& v) { state->customThemeAccent = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeAccent; });
-        addTextField(page->body(), L"Primary text hex", L"#F3EDE4", {7, false, false, true, false}, "theme-studio.custom-text",
+        addTextField(page->body(), ot::core::trW(L"Primary text hex"), L"#F3EDE4", {7, false, false, true, false}, "theme-studio.custom-text",
                      [this](const std::wstring& v) { state->customThemeText = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeText; });
-        addTextField(page->body(), L"Muted text hex", L"#A69E93", {7, false, false, true, false}, "theme-studio.custom-muted",
+        addTextField(page->body(), ot::core::trW(L"Muted text hex"), L"#A69E93", {7, false, false, true, false}, "theme-studio.custom-muted",
                      [this](const std::wstring& v) { state->customThemeMuted = v; }, [this] { state->requestSaveCustomTheme = true; },
                      [](bool) {}, [this] { return state->customThemeMuted; });
         auto* wcagLabel = page->body().add<Label>(L"", gfx::type::caption, Tone::Accent);
@@ -2818,11 +2819,11 @@ struct SettingsStudioPage::Impl {
                           state->customThemeContrastPasses ? L"PASS (>= 4.5:1)" : L"FAIL (< 4.5:1)");
             return std::wstring(buf);
         });
-        addAction(page->body(), L"Apply & save custom theme", L"Validate hex colors and save to custom_themes.json.", L"Save theme",
+        addAction(page->body(), ot::core::trW(L"Apply & save custom theme"), ot::core::trW(L"Validate hex colors and save to custom_themes.json."), ot::core::trW(L"Save theme"),
                   "theme-studio.custom-save", [this] { state->requestSaveCustomTheme = true; });
-        addAction(page->body(), L"Export theme JSON", L"Copy validated 5-color theme JSON to clipboard.", L"Export JSON",
+        addAction(page->body(), ot::core::trW(L"Export theme JSON"), ot::core::trW(L"Copy validated 5-color theme JSON to clipboard."), ot::core::trW(L"Export JSON"),
                   "theme-studio.custom-export", [this] { state->requestExportCustomTheme = true; });
-        addAction(page->body(), L"Import theme JSON", L"Load a 5-color custom theme JSON from clipboard.", L"Import JSON",
+        addAction(page->body(), ot::core::trW(L"Import theme JSON"), ot::core::trW(L"Load a 5-color custom theme JSON from clipboard."), ot::core::trW(L"Import JSON"),
                   "theme-studio.custom-import", [this] { state->requestImportCustomTheme = true; });
         auto* customStatus = page->body().add<Label>(L"", gfx::type::caption, Tone::Tertiary);
         customStatus->setWrap(true, 2);
@@ -2934,11 +2935,11 @@ struct SettingsStudioPage::Impl {
 
     void buildSyncStudio() {
         page->body().setGap(4.0f);
-        page->body().add<Label>(L"Sync Studio", gfx::type::displayM.withSize(42.0f), Tone::Primary);
+        page->body().add<Label>(ot::core::trW(L"Sync Studio"), gfx::type::displayM.withSize(42.0f), Tone::Primary);
         auto* steps = page->body().add<Column>(0.0f);
         constexpr std::array<std::wstring_view, 3> labels{L"Timestamp", L"Interpolate", L"Preview"};
         for (std::size_t step = 0; step < labels.size(); ++step) {
-            auto* button = addAction(*steps, L"Editing stage", L"Choose an editing step.", std::wstring(labels[step]),
+            auto* button = addAction(*steps, ot::core::trW(L"Editing stage"), ot::core::trW(L"Choose an editing step."), std::wstring(labels[step]),
                 "sync-studio.step." + std::to_string(step), [this, step] { setLyricsStep(step); });
             syncBindings.push_back([this, button, step] {
                 button->setActive(static_cast<std::size_t>(state->lyricsEditor.step()) == step);
@@ -2951,23 +2952,23 @@ struct SettingsStudioPage::Impl {
             [this](bool focus) { state->lyricsTextFocused = focus; });
         lyricsText = entry->field();
         dynamicFields.emplace_back(lyricsText, [this] { return state->lyricsTextEntry; });
-        addAction(page->body(), L"Edit selected line", L"Apply the text field to the selected lyric row.", L"Apply",
+        addAction(page->body(), ot::core::trW(L"Edit selected line"), ot::core::trW(L"Apply the text field to the selected lyric row."), ot::core::trW(L"Apply"),
                   "sync-studio.apply-text", [this] {
             if (!applyLyricsText()) state->lyricsStatus = L"Enter a lyric line before applying it.";
         });
-        addAction(page->body(), L"Append lyric", L"Add the text as a new line at the end.", L"Add line",
+        addAction(page->body(), ot::core::trW(L"Append lyric"), ot::core::trW(L"Add the text as a new line at the end."), ot::core::trW(L"Add line"),
                   "sync-studio.add-line", [this] {
             if (!appendLyricsText()) state->lyricsStatus = L"Enter a lyric line before adding it.";
         });
-        addAction(page->body(), L"Timestamp action", L"Stamp from playback or interpolate between selected anchors.", L"Stamp current time",
+        addAction(page->body(), ot::core::trW(L"Timestamp action"), ot::core::trW(L"Stamp from playback or interpolate between selected anchors."), ot::core::trW(L"Stamp current time"),
                   "sync-studio.timestamp-action", [this] { activateLyricsAction(); }, [this] {
             return state->lyricsEditor.step() == ot::lyrics::SyncStep::Interpolate ? L"Interpolate timestamps" : L"Stamp current time";
         });
-        addAction(page->body(), L"Align clipboard", L"Match copied lyric text against existing timestamps.", L"Align clipboard",
+        addAction(page->body(), ot::core::trW(L"Align clipboard"), ot::core::trW(L"Match copied lyric text against existing timestamps."), ot::core::trW(L"Align clipboard"),
                   "sync-studio.align-clipboard", [this] { state->requestSyncAlignClipboard = true; });
-        addAction(page->body(), L"Fetch online lyrics", L"Load the active online lyrics into this editor.", L"Fetch online",
+        addAction(page->body(), ot::core::trW(L"Fetch online lyrics"), ot::core::trW(L"Load the active online lyrics into this editor."), ot::core::trW(L"Fetch online"),
                   "sync-studio.fetch-online", [this] { state->requestSyncImportOnline = true; });
-        addAction(page->body(), L"Undo lyric edit", L"Restore the previous line or timestamp state.", L"Undo",
+        addAction(page->body(), ot::core::trW(L"Undo lyric edit"), ot::core::trW(L"Restore the previous line or timestamp state."), ot::core::trW(L"Undo"),
                   "sync-studio.undo", [this] {
             if (!state->lyricsEditor.undo()) return;
             state->lyricsDirty = true;
@@ -2978,7 +2979,7 @@ struct SettingsStudioPage::Impl {
             }
             if (lyricsList) lyricsList->invalidate();
         }, {}, [this] { return state->lyricsEditor.undoCount() > 0; });
-        addAction(page->body(), L"Save sidecar", L"Write the edited timestamps to this track's local .lrc file.", L"Save",
+        addAction(page->body(), ot::core::trW(L"Save sidecar"), ot::core::trW(L"Write the edited timestamps to this track's local .lrc file."), ot::core::trW(L"Save"),
                   "sync-studio.save", [this] {
             if (state->currentTrackPath.empty()) {
                 state->lyricsStatus = L"Play a local track before saving a lyric sidecar.";
@@ -2988,8 +2989,8 @@ struct SettingsStudioPage::Impl {
         }, [this] { return state->lyricsDirty ? L"Save changes" : L"Save"; },
              [this] { return !state->currentTrackPath.empty(); });
         // D5-04: LRCLIB Publish (SHA-256 PoW solver + POST /api/publish).
-        addAction(page->body(), L"Publish to LRCLIB", L"Solve SHA-256 PoW challenge and submit synced lyrics to LRCLIB.",
-                  L"Publish to LRCLIB", "sync-studio.lrclib-publish", [this] {
+        addAction(page->body(), ot::core::trW(L"Publish to LRCLIB"), ot::core::trW(L"Solve SHA-256 PoW challenge and submit synced lyrics to LRCLIB."),
+                  ot::core::trW(L"Publish to LRCLIB"), "sync-studio.lrclib-publish", [this] {
             state->requestLrclibPublish = true;
             state->lrclibPublishStatus = L"Solving LRCLIB SHA-256 proof-of-work challenge...";
         });
@@ -3035,7 +3036,7 @@ struct SettingsStudioPage::Impl {
             if (emptySearchLabel) {
                 const bool showEmpty = searching && matchedCount == 0;
                 if (showEmpty) {
-                    emptySearchLabel->setText(L"No settings match \"" + state->settingsSearchQuery + L"\". Try another keyword or press Esc to clear.");
+                    emptySearchLabel->setText(ot::core::trW(L"No settings match \"") + state->settingsSearchQuery + L"\". Try another keyword or press Esc to clear.");
                 }
                 if (emptySearchLabel->requestedVisible() != showEmpty) {
                     emptySearchLabel->setLayoutVisible(showEmpty);

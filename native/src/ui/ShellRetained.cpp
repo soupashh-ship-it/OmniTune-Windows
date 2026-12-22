@@ -1,5 +1,6 @@
 #include "ui/ShellRetained.h"
 
+#include "core/I18n.h"
 #include "ui/Anim.h"
 #include "ui/Canvas.h"
 #include "ui/Controls.h"
@@ -177,7 +178,7 @@ class ShellSeekControl final : public Widget {
 public:
     ShellSeekControl(ShellState& state, bool inPlayerBar) : state_(state), inPlayerBar_(inPlayerBar) {
         focusable = true;
-        setTooltip(inPlayerBar ? L"Seek" : L"Now Playing seek");
+        setTooltip(inPlayerBar ? ot::core::trW(L"Seek") : ot::core::trW(L"Now Playing seek"));
     }
     FocusShape focusShape() const override { return FocusShape::Pill; }
     LPCWSTR cursor() const override { return IDC_HAND; }
@@ -230,7 +231,7 @@ class ShellVolumeControl final : public Widget {
 public:
     explicit ShellVolumeControl(ShellState& state) : state_(state) {
         focusable = true;
-        setTooltip(L"Volume");
+        setTooltip(ot::core::trW(L"Volume"));
     }
     FocusShape focusShape() const override { return FocusShape::Pill; }
     LPCWSTR cursor() const override { return IDC_HAND; }
@@ -294,7 +295,7 @@ class QueueRowControl final : public Widget {
 public:
     QueueRowControl(ShellState& state, int index) : state_(state), index_(index) {
         focusable = true;
-        setTooltip(L"Play queued track");
+        setTooltip(ot::core::trW(L"Play queued track"));
     }
     FocusShape focusShape() const override { return FocusShape::Rect; }
     LPCWSTR cursor() const override { return IDC_HAND; }
@@ -552,7 +553,7 @@ private:
 // Kept alive across slot rebuilds so pointer capture survives a resize.
 class SidebarEdge final : public Widget {
 public:
-    explicit SidebarEdge(ShellState*& state) : state_(state) { setTooltip(L"Resize sidebar"); }
+    explicit SidebarEdge(ShellState*& state) : state_(state) { setTooltip(ot::core::trW(L"Resize sidebar")); }
     LPCWSTR cursor() const override { return IDC_SIZEWE; }
     bool onMouseDown(const MouseEvent& e) override {
         if (!state_ || e.button != MouseButton::Left) return false;
@@ -726,6 +727,8 @@ uint64_t hashMix(uint64_t h, uint64_t v) {
 uint64_t computeTopologySignature(const ShellState& s) {
     uint64_t h = 0x517cc1b727220a95ULL;
     h = hashMix(h, static_cast<uint64_t>(s.route));
+    h = hashMix(h, std::hash<std::string>{}(ot::core::I18n::get().current()));
+    h = hashMix(h, std::hash<std::string>{}(s.languageCode));
     h = hashMix(h, static_cast<uint64_t>(s.windowWidth));
     h = hashMix(h, static_cast<uint64_t>(s.windowHeight));
     h = hashMix(h, s.routeBackStack.empty() ? 0ULL : 1ULL);
@@ -2033,7 +2036,7 @@ private:
 
         if (state_->route == Route::Artist) {
             const float backTop = host.top + 4.0f;
-            auto* back = routeContainer_->add<Button>(ButtonKind::Ghost, L"Back");
+            auto* back = routeContainer_->add<Button>(ButtonKind::Ghost, ot::core::trW(L"Back"));
             back->setIcon("arrow-back");
             back->setRect({host.left + margins.x, backTop, host.left + margins.x + 96.0f, backTop + 36.0f});
             back->onClick = [this] {
@@ -2205,7 +2208,7 @@ private:
                 button->setRect({x + r.left, host.top + 92 + r.top, x + r.right, host.top + 92 + r.bottom});
             }
             const Rect more = searchAdvancedRect(bodyWidth);
-            auto* moreButton = routeContainer_->add<Button>(ButtonKind::Chip, L"More");
+            auto* moreButton = routeContainer_->add<Button>(ButtonKind::Chip, ot::core::trW(L"More"));
             moreButton->setRect({x + more.left, host.top + 92 + more.top,
                                  x + more.right, host.top + 92 + more.bottom});
             moreButton->onClick = [this, more, x, host] {
@@ -2238,7 +2241,7 @@ private:
                     c.text(L"SUGGESTIONS", gfx::type::monoBadge,
                            gfx::makeRect(b.rect().left + 12, b.rect().top + 8, 180, 16),
                            colors().fgTertiary);
-                    c.text(L"↑  ↓  ENTER", gfx::type::monoBadge,
+                    c.text(ot::core::trW(L"↑  ↓  ENTER"), gfx::type::monoBadge,
                            gfx::makeRect(b.rect().right - 108, b.rect().top + 8, 96, 16),
                            colors().fgTertiary, gfx::VAlign::Center, gfx::TextAlign::Right);
                 };

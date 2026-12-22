@@ -1,4 +1,5 @@
 #include "audio/KeyNotation.h"
+#include "core/I18n.h"
 #include "ui/CollectionPage.h"
 
 #include "app/TrackColumns.h"
@@ -141,7 +142,7 @@ void addLibraryFilterToolbar(Column& body, ShellState& state) {
         if (!token || !*token) return;
         if (auto* window = (*token)->window()) window->setFocus(nullptr);
     };
-    auto* sort = row->add<Button>(ButtonKind::Secondary, L"Sort");
+    auto* sort = row->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Sort"));
     sort->setDropdown(true);
     sort->onClick = [weakSort = sort->weakSelf(), &state] {
         auto token = weakSort.lock();
@@ -177,7 +178,7 @@ void addLibraryFilterToolbar(Column& body, ShellState& state) {
                       state.librarySortMode == LibrarySortMode::RecentlyAdded ? L"Recently added" :
                       state.librarySortMode == LibrarySortMode::Track ? L"Track A–Z" : L"Artist A–Z");
     auto* view = row->add<Button>(ButtonKind::Secondary,
-        state.libraryViewMode == LibraryViewMode::Grid ? L"Grid" : L"List",
+        state.libraryViewMode == LibraryViewMode::Grid ? ot::core::trW(L"Grid") : ot::core::trW(L"List"),
         state.libraryViewMode == LibraryViewMode::Grid ? "grid" : "list");
     view->onClick = [&state] {
         state.libraryViewMode = state.libraryViewMode == LibraryViewMode::Grid
@@ -354,7 +355,7 @@ void addLibraryHistoryTools(Column& body, ShellState& state) {
         if (auto* window = input->window()) window->setFocus(nullptr);
     };
     input->onEscape = [input] { if (auto* window = input->window()) window->setFocus(nullptr); };
-    auto* import = row->add<Button>(ButtonKind::Secondary, L"Import username");
+    auto* import = row->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Import username"));
     import->setEnabled(!state.analyticsImportBusy);
     import->onClick = [&state] { if (!state.analyticsImportBusy) state.requestImportListenBrainzUsername = true; };
     row->onLayout = [input, import](Box& owner) {
@@ -378,8 +379,8 @@ void addLibraryPage(Column& body, ShellState& state) {
     {
         auto* header = body.add<Box>();
         header->onPreferredHeight = [](float) { return 56.f; };
-        auto* title = header->add<Label>(L"Your Library", gfx::type::displayM.withSize(40));
-        auto* importBtn = header->add<Button>(ButtonKind::Secondary, L"Import", "playlist");
+        auto* title = header->add<Label>(ot::core::trW(L"Your Library"), gfx::type::displayM.withSize(40));
+        auto* importBtn = header->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Import"), "playlist");
         importBtn->onClick = [&state] {
             state.route = Route::Playlists;
             state.selectedPlaylistId.clear();
@@ -388,7 +389,7 @@ void addLibraryPage(Column& body, ShellState& state) {
             state.playlistDescriptionFocused = false;
             state.scrolls[scrollIndexFor(ScrollSurface::Playlists)] = {};
         };
-        auto* newBtn = header->add<Button>(ButtonKind::Primary, L"New playlist", "plus");
+        auto* newBtn = header->add<Button>(ButtonKind::Primary, ot::core::trW(L"New playlist"), "plus");
         newBtn->setEnabled(state.playlistStoreReady);
         newBtn->onClick = [&state] {
             if (!state.playlistStoreReady) state.playlistStatus = L"Playlist storage is read-only.";
@@ -460,7 +461,7 @@ void addLibraryPage(Column& body, ShellState& state) {
         std::vector<LibraryCell> cells;
         std::vector<std::function<void(Rect)>> opens;
         LibraryCell liked;
-        liked.key = "liked"; liked.title = L"Liked Songs";
+        liked.key = "liked"; liked.title = ot::core::trW(L"Liked Songs");
         liked.gridSubtitle = std::to_wstring(state.likedTracks.size()) + (state.likedTracks.size() == 1 ? L" song" : L" songs");
         liked.listSubtitle = liked.gridSubtitle;
         liked.icon = "heart-filled"; liked.likedTile = true; liked.playable = false; liked.context = "liked";
@@ -676,8 +677,8 @@ void addLikedPage(Column& body, ShellState& state) {
     DetailHeaderData data;
     data.standalone = true;
     data.stacked = state.windowWidth < 600;
-    data.label = L"LIKED SONGS";
-    data.title = L"Liked Songs";
+    data.label = ot::core::trW(L"LIKED SONGS");
+    data.title = ot::core::trW(L"Liked Songs");
     int64_t duration = 0;
     for (const auto& track : state.likedTracks) duration += (std::max)(int64_t{0}, track.durationMs);
     data.metadata = std::to_wstring(state.likedTracks.size()) + (state.likedTracks.size() == 1 ? L" SONG · " : L" SONGS · ") +
@@ -710,7 +711,7 @@ void addLikedPage(Column& body, ShellState& state) {
     header->setData(std::move(data));
     auto* filters = body.add<Box>();
     filters->onPreferredHeight = [](float) { return 40.f; };
-    auto* filterButton = filters->add<Button>(ButtonKind::Secondary, L"Filters", "filter");
+    auto* filterButton = filters->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Filters"), "filter");
     filterButton->setDropdown(true);
     filters->onLayout = [filterButton](Box&) { filterButton->setRect(gfx::makeRect(0,0,120,40)); };
     filterButton->onClick = [weakFilter = filterButton->weakSelf(), &state] {
@@ -1081,14 +1082,14 @@ void addPlaylistList(Column& body, ShellState& state) {
         }
     };
     auto* fetch = importRow->add<Button>(ButtonKind::Secondary,
-        state.playlistImportBusy ? L"Fetching…" : L"Fetch & Import");
+        state.playlistImportBusy ? ot::core::trW(L"Fetching…") : ot::core::trW(L"Fetch & Import"));
     fetch->setEnabled(!state.playlistImportBusy);
     fetch->onClick = [&state] {
         if (state.playlistImportBusy) return;
         if (state.playlistImportUrl.empty()) state.playlistStatus = L"Paste a service playlist link first.";
         else state.requestImportPlaylistLink = true;
     };
-    auto* create = importRow->add<Button>(ButtonKind::Primary, L"Create Playlist");
+    auto* create = importRow->add<Button>(ButtonKind::Primary, ot::core::trW(L"Create Playlist"));
     create->setEnabled(state.playlistStoreReady);
     create->onClick = [&state] {
         if (!state.playlistStoreReady) { state.playlistStatus = L"Playlist storage is read-only."; return; }
@@ -1199,7 +1200,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
             const Rect r = b.rect();
             c.fillRounded(r, radii().surface, colors().bgRaised);
             c.strokeRounded(r, radii().surface, accent().base.withAlpha(0.55f));
-            c.text(L"SMART REORDER PREVIEW", gfx::type::monoLabel, {r.left + 16, r.top + 12, r.right - 16, r.top + 28}, accent().base);
+            c.text(ot::core::trW(L"SMART REORDER PREVIEW"), gfx::type::monoLabel, {r.left + 16, r.top + 12, r.right - 16, r.top + 28}, accent().base);
             c.text(state.smartReorderSummary, gfx::type::secondary, {r.left + 16, r.top + 30, r.right - 16, r.top + 48}, colors().fgSecondary);
             const float half = (r.width() - 48.f) * 0.5f;
             c.text(L"BEFORE", gfx::type::monoLabel, {r.left + 16, r.top + 56, r.left + 16 + half, r.top + 72}, colors().fgTertiary);
@@ -1215,8 +1216,8 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
                            {r.left + 32 + half, y, r.right - 16, y + 18}, colors().fgPrimary);
             }
         };
-        auto* applyBtn = card->add<Button>(ButtonKind::Primary, L"Apply order");
-        auto* cancelBtn = card->add<Button>(ButtonKind::Secondary, L"Cancel");
+        auto* applyBtn = card->add<Button>(ButtonKind::Primary, ot::core::trW(L"Apply order"));
+        auto* cancelBtn = card->add<Button>(ButtonKind::Secondary, ot::core::trW(L"Cancel"));
         applyBtn->onClick = [&state] { state.requestApplySmartReorder = true; };
         cancelBtn->onClick = [&state] { state.smartReorderPreviewOpen = false; };
         card->onLayout = [applyBtn, cancelBtn](Box& b) {
@@ -1226,7 +1227,7 @@ void addPlaylistDetail(Column& body, ShellState& state, LocalPlaylistRowState& p
         };
     }
     const auto addEditor = [&] {
-        body.add<Label>(L"Playlist management", gfx::type::sectionTitle);
+        body.add<Label>(ot::core::trW(L"Playlist management"), gfx::type::sectionTitle);
         auto* fields = body.add<Box>();
         fields->onPreferredHeight = [](float width) { return width < 600.f ? 96.f : 44.f; };
         auto* name = fields->add<TextBox>(TextBox::Look::Field, L"Playlist name");

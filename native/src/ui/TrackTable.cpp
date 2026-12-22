@@ -1,4 +1,5 @@
 #include "ui/TrackTable.h"
+#include "core/I18n.h"
 #include "ui/Popups.h"
 #include "ui/Shell.h"
 
@@ -520,7 +521,7 @@ void TrackTable::enableFullContextMenu(ShellState& state, bool allowRemove) {
                     for (const auto& pl : state.localPlaylists) {
                         const std::string pid = pl.id;
                         std::wstring label = pl.name;
-                        if (label.empty()) label = L"Untitled playlist";
+                        if (label.empty()) label = ot::core::trW(L"Untitled playlist");
                         sub.push_back({label, "playlist", std::to_wstring(pl.tracks.size()),
                                        [&state, pid, converted] {
                                            state.requestMenuTracks = converted;

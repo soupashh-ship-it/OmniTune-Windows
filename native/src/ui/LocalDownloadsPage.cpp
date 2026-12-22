@@ -1,5 +1,6 @@
 #include "ui/LocalDownloadsPage.h"
 
+#include "core/I18n.h"
 #include "ui/Controls.h"
 #include "ui/ShellInternal.h"
 #include "ui/TrackTable.h"
@@ -248,7 +249,7 @@ public:
         : Button(ButtonKind::Secondary, std::move(label)) {
         setVisible(visible);
         setEnabled(visible);
-        setTooltip(L"Download action");
+        setTooltip(ot::core::trW(L"Download action"));
     }
 
     bool onKeyDown(const KeyEvent& e) override {
@@ -418,7 +419,7 @@ LocalFilesHeaderLayout populateLocalFilesHeader(Widget& parent, ShellState& stat
             state.requestRemoveLocalFilesFolder = folder;
         });
         rm->setIcon("close");
-        rm->setTooltip(L"Remove folder");
+        rm->setTooltip(ot::core::trW(L"Remove folder"));
         chipX += chipW + 10.0f;
     }
     if (state.localFilesFolders.size() > visibleRoots) {
@@ -520,15 +521,15 @@ void addEmptyEmblem(Column& body, std::string_view iconName) {
 void populateLocalFilesBody(Column& body, ShellState& state) {
     if (state.localFilesFolders.empty() && state.localFileTracks.empty() && !state.localFilesLoading) {
         addEmptyEmblem(body, "folder");
-        auto* title = body.add<Label>(L"Add music from your computer", gfx::type::sectionTitle);
+        auto* title = body.add<Label>(ot::core::trW(L"Add music from your computer"), gfx::type::sectionTitle);
         title->setAlign(gfx::TextAlign::Center);
-        auto* description = body.add<Label>(L"Choose a folder to index your songs and artwork for offline listening.",
+        auto* description = body.add<Label>(ot::core::trW(L"Choose a folder to index your songs and artwork for offline listening."),
                                             gfx::type::bodyRegular, Tone::Secondary);
         description->setAlign(gfx::TextAlign::Center);
         description->setWrap(true, 2);
         auto* actions = body.add<Box>();
         actions->onPreferredHeight = [](float) { return 48.f; };
-        auto* add = actions->add<Button>(ButtonKind::Primary, L"Add Music Folder");
+        auto* add = actions->add<Button>(ButtonKind::Primary, ot::core::trW(L"Add Music Folder"));
         add->onClick = [&state] { state.requestChooseLocalFilesFolder = true; };
         actions->onLayout = [add](Box& owner) {
             const float width = (std::min)(190.f, owner.rect().width());
@@ -618,7 +619,7 @@ void populateDownloadsBody(Column& body, ShellState& state) {
         auto* countLbl = bar->add<Label>(std::to_wstring(active) + L" IN QUEUE  ·  " +
             std::to_wstring(state.downloads.size() - active) + L" FINISHED", gfx::type::monoLabel, Tone::Tertiary);
         auto* pauseAllBtn = bar->add<Button>(ButtonKind::Secondary,
-            state.downloadsAllPaused ? L"Resume Queue" : L"Pause Queue");
+            state.downloadsAllPaused ? ot::core::trW(L"Resume Queue") : ot::core::trW(L"Pause Queue"));
         pauseAllBtn->onClick = [&state] { state.requestTogglePauseAllDownloads = true; };
         bar->onLayout = [countLbl, pauseAllBtn](Box& b) {
             const float w = b.rect().width();
@@ -629,7 +630,7 @@ void populateDownloadsBody(Column& body, ShellState& state) {
     }
     if (state.downloads.empty()) {
         addEmptyEmblem(body, "download");
-        auto* title = body.add<Label>(L"No downloads yet", gfx::type::sectionTitle);
+        auto* title = body.add<Label>(ot::core::trW(L"No downloads yet"), gfx::type::sectionTitle);
         title->setAlign(gfx::TextAlign::Center);
         auto* desc = addLabel(body, L"Queue a YouTube link above or add a local audio file to transcode it.",
                               {0, 0, 0, 40}, gfx::type::bodyRegular, Tone::Secondary);
@@ -646,8 +647,8 @@ void populateDownloadsBody(Column& body, ShellState& state) {
                 order.push_back(i);
         for (size_t index : order) {
             const bool active = state.downloads[index].status == L"Running" || state.downloads[index].status == L"Queued" || state.downloads[index].paused;
-            if (active && !activeHeading) { body.add<Label>(L"In progress", gfx::type::sectionTitle); activeHeading = true; }
-            if (!active && !finishedHeading) { body.add<Label>(L"Completed and recent", gfx::type::sectionTitle); finishedHeading = true; }
+            if (active && !activeHeading) { body.add<Label>(ot::core::trW(L"In progress"), gfx::type::sectionTitle); activeHeading = true; }
+            if (!active && !finishedHeading) { body.add<Label>(ot::core::trW(L"Completed and recent"), gfx::type::sectionTitle); finishedHeading = true; }
             const auto item = state.downloads[index];
             auto* row = body.add<Box>();
             row->onPreferredHeight = [](float) { return 82.0f; };
@@ -692,12 +693,12 @@ void populateDownloadsBody(Column& body, ShellState& state) {
     }
 
     // Wave 2C (D7-24): Storage Management & Auto-Sync Rules
-    body.add<Label>(L"Storage & Auto-Sync", gfx::type::sectionTitle);
+    body.add<Label>(ot::core::trW(L"Storage & Auto-Sync"), gfx::type::sectionTitle);
     {
         auto* row = body.add<Box>();
         row->onPreferredHeight = [](float) { return 38.0f; };
         auto* likedBtn = row->add<Button>(state.autoSyncLikedSongs ? ButtonKind::Primary : ButtonKind::Secondary,
-            state.autoSyncLikedSongs ? L"Auto-Sync Liked Songs: ON" : L"Auto-Sync Liked Songs: OFF");
+            state.autoSyncLikedSongs ? ot::core::trW(L"Auto-Sync Liked Songs: ON") : ot::core::trW(L"Auto-Sync Liked Songs: OFF"));
         likedBtn->onClick = [&state] {
             state.autoSyncLikedSongs = !state.autoSyncLikedSongs;
             state.requestAutoSyncSettingsChange = true;
@@ -714,7 +715,7 @@ void populateDownloadsBody(Column& body, ShellState& state) {
             state.autoSyncStorageCapMb = kCaps[idx];
             state.requestAutoSyncSettingsChange = true;
         };
-        auto* refreshBtn = row->add<Button>(ButtonKind::Ghost, L"Scan Storage");
+        auto* refreshBtn = row->add<Button>(ButtonKind::Ghost, ot::core::trW(L"Scan Storage"));
         refreshBtn->onClick = [&state] { state.requestRefreshStorageUsage = true; };
         row->onLayout = [likedBtn, capBtn, refreshBtn](Box& b) {
             const float w = b.rect().width();
@@ -736,7 +737,7 @@ void populateDownloadsBody(Column& body, ShellState& state) {
             crow->onPreferredHeight = [](float) { return 36.0f; };
             auto* lbl = crow->add<Label>(cat.label + L"  ·  " + cat.sizeText + L" (" +
                 std::to_wstring(cat.fileCount) + L" files)", gfx::type::secondary, Tone::Secondary);
-            auto* clr = crow->add<Button>(ButtonKind::Ghost, L"Clear");
+            auto* clr = crow->add<Button>(ButtonKind::Ghost, ot::core::trW(L"Clear"));
             clr->onClick = [&state, id = cat.id] { state.requestClearStorageCategoryId = id; };
             crow->onLayout = [lbl, clr](Box& b) {
                 const float w = b.rect().width();

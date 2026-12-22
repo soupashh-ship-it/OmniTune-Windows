@@ -1,4 +1,5 @@
 #include "audio/KeyNotation.h"
+#include "core/I18n.h"
 #include "ui/Shell.h"
 #include "ui/ShellInternal.h"
 #include "ui/HomeSearchPage.h"
@@ -939,7 +940,7 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
         const float lx = layout.nowPlayingCollapse.empty() ? 16.0f : (layout.nowPlayingCollapse.right + 12.0f);
         const float rightLimit = !layout.castPill.empty() ? layout.castPill.left - 12.0f : layout.minimize.left - 16.0f;
         if (rightLimit > lx + 40.0f) {
-            r.drawTextStyled(L"NOW PLAYING", {lx, labelTop, rightLimit, kTitleBarHeight}, 10.0f,
+            r.drawTextStyled(ot::core::trW(L"NOW PLAYING"), {lx, labelTop, rightLimit, kTitleBarHeight}, 10.0f,
                              s.theme.fgTertiary, TextAlign::Left, 500, 0.0f, 0.14f, false, TextFont::Monospace);
         }
     }
@@ -983,7 +984,7 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
             r.strokeRect(chip, s.theme.accent.withAlpha(0.55f), 1.0f, 999.0f);
             paintHoverFill(r, s, chip, s.theme.accent, 0.10f, 999.0f);
             const float chipTextTop = chip.top + (chip.height() - 9.0f * 1.32f) * 0.5f;
-            r.drawTextStyled(L"PRIVATE \u00D7", {chip.left + 6.0f, chipTextTop, chip.right - 6.0f, chip.bottom},
+            r.drawTextStyled(ot::core::trW(L"PRIVATE \u00D7"), {chip.left + 6.0f, chipTextTop, chip.right - 6.0f, chip.bottom},
                              9.0f, s.theme.accent, TextAlign::Center, 700, 0.0f, 0.10f, false, TextFont::Monospace);
         }
     }
@@ -1030,7 +1031,7 @@ void paintTitleBar(ot::gfx::Renderer& r, const ShellState& s) {
         r.fillRect(retry, fg.withAlpha(0.16f), 999.0f);
         r.strokeRect(retry, fg.withAlpha(0.55f), 1.0f, 999.0f);
         const float retryTop = retry.top + (retry.height() - 10.5f * 1.32f) * 0.5f;
-        r.drawText(L"Retry", {retry.left + 4.0f, retryTop, retry.right - 4.0f, retry.bottom},
+        r.drawText(ot::core::trW(L"Retry"), {retry.left + 4.0f, retryTop, retry.right - 4.0f, retry.bottom},
                    10.5f, fg, TextAlign::Center, true);
     }
 }
@@ -1172,7 +1173,7 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
                              TextAlign::Left, (active || isDropTarget || isPlayingRow) ? 600 : 400, 0.0f, 0.0f, false,
                              TextFont::Interface);
             if (isDropTarget) {
-                r.drawTextStyled(L"+ DROP", {row.right - 54.0f, metaTop, row.right - 12.0f, row.bottom},
+                r.drawTextStyled(ot::core::trW(L"+ DROP"), {row.right - 54.0f, metaTop, row.right - 12.0f, row.bottom},
                                  9.5f, s.theme.accent, TextAlign::Right, 600, 0.0f, 0.10f, false, TextFont::Monospace);
             } else if (isPlayingRow) {
                 paintEqBars(row.right - 12.0f, (row.top + row.bottom) * 0.5f, s.theme.accent);
@@ -1219,7 +1220,7 @@ void paintSidebar(ot::gfx::Renderer& r, const ShellState& s) {
         paintIcon(r, ShellIcon::Settings, {settings.left + 12.0f, iconTop, settings.left + 30.0f, iconTop + metrics::navIcon},
                   active ? s.theme.accent : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, settingsHover), 1.5f, 18);
         const float textTop = settings.top + (settings.height() - 14.0f * 1.32f) * 0.5f;
-        r.drawTextStyled(L"Settings", {settings.left + 42.0f, textTop, settings.right - 12.0f, settings.bottom},
+        r.drawTextStyled(ot::core::trW(L"Settings"), {settings.left + 42.0f, textTop, settings.right - 12.0f, settings.bottom},
                          14.0f, active ? s.theme.fgPrimary : mixColor(s.theme.fgSecondary, s.theme.fgPrimary, settingsHover),
                          TextAlign::Left, active ? 600 : 500, 0.0f, 0.0f, false, TextFont::Interface);
     }
@@ -3713,11 +3714,11 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     paintControlSurface(r, s, l.close, l.close.height() * 0.5f, false, false, false);
     paintIcon(r, ShellIcon::ChevronDown, {l.close.left + 6, l.close.top + 4, l.close.left + 28, l.close.bottom - 4},
               s.theme.fgSecondary, 1.4f, 14);
-    paintButtonLabel(r, L"Now Playing", {l.close.left + 26, l.close.top, l.close.right - 6, l.close.bottom},
+    paintButtonLabel(r, ot::core::trW(L"Now Playing"), {l.close.left + 26, l.close.top, l.close.right - 6, l.close.bottom},
                      11.5f, s.theme.fgPrimary, true);
     if (!s.playbackActive && !s.playbackConnecting) {
-        r.drawText(L"Nothing playing", l.title, 24, s.theme.fgPrimary, TextAlign::Left, true);
-        r.drawText(s.playbackError.empty() ? L"Choose a track from your library to start listening." : s.playbackError,
+        r.drawText(ot::core::trW(L"Nothing playing"), l.title, 24, s.theme.fgPrimary, TextAlign::Left, true);
+        r.drawText(s.playbackError.empty() ? ot::core::trW(L"Choose a track from your library to start listening.") : s.playbackError,
                    l.artist, 13, s.playbackError.empty() ? s.theme.fgSecondary : s.theme.statusError);
         paintCoverArt(r, s, l.cover, {}, artRad);
         return;
@@ -3727,7 +3728,7 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     r.drawText(s.nowPlayingTitle.empty() ? (s.playbackConnecting ? L"Connecting..." : L"Unknown track") : s.nowPlayingTitle,
                l.title, l.wide ? 26.0f : 20.0f, s.theme.fgPrimary, TextAlign::Left, true);
     r.drawText(s.nowPlayingArtist, l.artist, 14, s.theme.accent);
-    r.drawText(s.playbackIsRadio ? L"LIVE RADIO" : s.nowPlayingAlbum, l.album, 12, s.theme.fgTertiary);
+    r.drawText(s.playbackIsRadio ? ot::core::trW(L"LIVE RADIO") : s.nowPlayingAlbum, l.album, 12, s.theme.fgTertiary);
     if (s.playbackIsRadio) {
         r.drawText(L"LIVE", l.seek, 12, s.theme.accent, TextAlign::Left, true);
     } else {
@@ -3801,7 +3802,7 @@ void paintNowPlayingRetainedSurface(ot::gfx::Renderer& r, const ShellState& s) {
     } else if (s.videoModeActive && !s.videoWindowOpen) {
         r.fillRect(l.stage, s.theme.bgSunken, rad);
         if (s.videoBitmap) r.drawBitmapRect(s.videoBitmap, l.stage, s.videoBitmapSrc, true, 1, rad);
-        else r.drawText(s.videoStatusText.empty() ? L"Preparing video..." : s.videoStatusText,
+        else r.drawText(s.videoStatusText.empty() ? ot::core::trW(L"Preparing video...") : s.videoStatusText,
                         l.stage, 14, s.theme.fgSecondary, TextAlign::Center);
         const int64_t pos = s.playbackPositionMs - static_cast<int64_t>(s.lyricsOffsetMs);
         const int active = ot::lyrics::activeRichLineIndex(s.activeRichLyrics, pos);
@@ -3914,10 +3915,10 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         const float textX = coverRect.right + (narrow ? 12.0f : 14.0f);
         const float textRight = (std::max)(textX, trackBox.right - 2.0f);
         const float textTop = narrow ? (coverRect.top + coverRect.bottom) * 0.5f - 16.0f : top + 25.0f;
-        r.drawTextStyled(L"Nothing playing", {textX, textTop, textRight, textTop + 20.0f}, 14.0f,
+        r.drawTextStyled(ot::core::trW(L"Nothing playing"), {textX, textTop, textRight, textTop + 20.0f}, 14.0f,
                          s.theme.fgPrimary, TextAlign::Left, 600, 0.0f);
         if (!narrow)
-            r.drawText(L"Choose a track to start", {textX, textTop + 20.0f, textRight, textTop + 38.0f},
+            r.drawText(ot::core::trW(L"Choose a track to start"), {textX, textTop + 20.0f, textRight, textTop + 38.0f},
                        12.0f, s.theme.fgSecondary, TextAlign::Left);
     }
 
@@ -4031,7 +4032,7 @@ void paintPlayerBar(ot::gfx::Renderer& r, const ShellState& s) {
         if (s.sleepTimerActive) {
             r.fillRect(sleepBtn, s.theme.accent.withAlpha(0.10f), 999.0f);
             r.strokeRect(sleepBtn, s.theme.accent.withAlpha(0.55f), 1.0f, 999.0f);
-            r.drawTextStyled(s.sleepTimerLabel.empty() ? L"Timer" : s.sleepTimerLabel,
+            r.drawTextStyled(s.sleepTimerLabel.empty() ? ot::core::trW(L"Timer") : s.sleepTimerLabel,
                              centerTextInPill(sleepBtn, 10.0f), 10.0f,
                              s.theme.accent, TextAlign::Center, 700, 0.0f, 0.04f, false, TextFont::Monospace);
         } else {
@@ -4105,11 +4106,11 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     const float artRad = radii().art;
     r.fillRect(panel, s.theme.bgRaised);
     r.fillRect({panel.left, panel.top, panel.left + 1, panel.bottom}, s.theme.hairlineDefault);
-    r.drawText(L"Queue", {panel.left + 16, panel.top + 12, panel.right - 126, panel.top + 44},
+    r.drawText(ot::core::trW(L"Queue"), {panel.left + 16, panel.top + 12, panel.right - 126, panel.top + 44},
                18, s.theme.fgPrimary, TextAlign::Left, true);
     const Rect history = queueDrawerHistoryRect(panel);
     paintControlSurface(r, s, history, history.height() * 0.5f, s.queueHistoryView, false, false);
-    paintButtonLabel(r, L"History", history, 10.5f,
+    paintButtonLabel(r, ot::core::trW(L"History"), history, 10.5f,
                      s.queueHistoryView ? s.theme.accent : s.theme.fgSecondary, s.queueHistoryView);
     const Rect close = queueDrawerCloseRect(panel);
     paintControlSurface(r, s, close, close.height() * 0.5f, false, false, false);
@@ -4128,12 +4129,12 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     paintControlSurface(r, s, add, add.height() * 0.5f, false, false, false);
     paintButtonLabel(r, L"+", add, 13, s.theme.accent, true);
     paintControlSurface(r, s, smart, smart.height() * 0.5f, false, false, false);
-    paintButtonLabel(r, L"Smart Order", smart, 10.5f, s.theme.fgPrimary, true);
+    paintButtonLabel(r, ot::core::trW(L"Smart Order"), smart, 10.5f, s.theme.fgPrimary, true);
     paintControlSurface(r, s, clear, clear.height() * 0.5f, false, false, false);
-    paintButtonLabel(r, L"Clear", clear, 10.5f, s.theme.fgSecondary, false);
+    paintButtonLabel(r, ot::core::trW(L"Clear"), clear, 10.5f, s.theme.fgSecondary, false);
     // Preserve the OT Energy Arc in the queue header.
     const float arcLeft = panel.right - 116, arcRight = panel.right - 18;
-    r.drawText(L"ENERGY ARC", {arcLeft, panel.top + 82, arcRight, panel.top + 98},
+    r.drawText(ot::core::trW(L"ENERGY ARC"), {arcLeft, panel.top + 82, arcRight, panel.top + 98},
                8.5f, s.theme.fgTertiary, TextAlign::Center, true, false, TextFont::Monospace);
     for (int i = 0; i < 7; ++i) {
         const float t = static_cast<float>(i) / 6;
@@ -4149,7 +4150,7 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
         const float offset = s.scrolls[scrollIndex(ScrollSurface::Queue)].offset;
         r.pushClip(layout.viewport);
         if (s.libraryHistory.empty())
-            r.drawText(L"No listening history yet.", layout.viewport, 12, s.theme.fgSecondary);
+            r.drawText(ot::core::trW(L"No listening history yet."), layout.viewport, 12, s.theme.fgSecondary);
         for (int k=range.first; k<range.first+range.count && k<static_cast<int>(s.libraryHistory.size()); ++k) {
             const auto& item = s.libraryHistory[k];
             const Rect row=layout.row(k, offset);
@@ -4165,7 +4166,7 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     if (current >= 0) {
         const auto& item = s.queueRows[static_cast<std::size_t>(current)];
         const Rect now = queueDrawerNowRect(panel);
-        r.drawText(L"NOW PLAYING", {panel.left + 16, panel.top + 116, panel.right - 16, panel.top + 132},
+        r.drawText(ot::core::trW(L"NOW PLAYING"), {panel.left + 16, panel.top + 116, panel.right - 16, panel.top + 132},
                    9, s.theme.accent, TextAlign::Left, true, false, TextFont::Monospace);
         r.fillRect(now, s.theme.bgOverlay, rad);
         r.strokeRect(now, s.theme.hairlineDefault, 1.0f, rad);
@@ -4180,8 +4181,8 @@ void paintQueueDrawer(ot::gfx::Renderer& r, const ShellState& s) {
     }
     const int first = current + 1;
     if (static_cast<int>(s.queueRows.size()) <= first) {
-        r.drawText(s.queueRows.empty() ? L"Queue is empty. Add songs from Search, Liked Songs, or Downloads."
-                                      : L"No more songs in the queue.",
+        r.drawText(s.queueRows.empty() ? ot::core::trW(L"Queue is empty. Add songs from Search, Liked Songs, or Downloads.")
+                                      : ot::core::trW(L"No more songs in the queue."),
                    {panel.left + 16, panel.top + 196, panel.right - 16, panel.top + 252},
                    12, s.theme.fgTertiary, TextAlign::Left, false, true);
         return;
@@ -5404,14 +5405,14 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
             state.requestRetryConnection = true;
         }, FocusShape::Rect);
         retrySlot.focusKey = "offline-banner-retry";
-        retrySlot.tooltip = L"Retry connection";
+        retrySlot.tooltip = ot::core::trW(L"Retry connection");
         out.push_back(std::move(retrySlot));
     }
     if (!layout.nowPlayingCollapse.empty()) {
         auto np = makeButtonSlot(layout.nowPlayingCollapse, [&state](const ShellInput&, const Rect&) {
             exitNowPlaying(state);
         }, FocusShape::Rect);
-        np.tooltip = L"Collapse Now Playing";
+        np.tooltip = ot::core::trW(L"Collapse Now Playing");
         out.push_back(std::move(np));
     }
     if (!layout.back.empty()) out.push_back(makeButtonSlot(layout.back, [&state](const ShellInput&, const Rect&) {
@@ -5457,7 +5458,7 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
             auto ps = makeButtonSlot(chip, [&state](const ShellInput&, const Rect&) {
                 state.requestTogglePrivateSession = true;
             }, FocusShape::Pill);
-            ps.tooltip = L"Private session active — click to end";
+            ps.tooltip = ot::core::trW(L"Private session active — click to end");
             out.push_back(std::move(ps));
         }
     }
@@ -5465,7 +5466,7 @@ void collectTitleBarControls(ShellState& state, std::vector<ControlSlotDesc>& ou
         auto cp = makeButtonSlot(layout.castPill, [&state](const ShellInput&, const Rect&) {
             openShellOverlay(state, ShellOverlayId::CastPicker);
         }, FocusShape::Pill);
-        cp.tooltip = L"Active cast session — click to manage";
+        cp.tooltip = ot::core::trW(L"Active cast session — click to manage");
         out.push_back(std::move(cp));
     }
     out.push_back(makeButtonSlot(layout.minimize,
@@ -5573,7 +5574,7 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         auto slot = makeButtonSlot(codecBtn, [&state](const ShellInput&, const Rect& bounds) {
             Menu::open(shellUiWindow(state), {bounds.left, bounds.top - 160.0f}, buildQualityMenuItems(state));
         }, FocusShape::Pill);
-        slot.tooltip = L"Audio quality & codec — click to switch tier";
+        slot.tooltip = ot::core::trW(L"Audio quality & codec — click to switch tier");
         slot.focusKey = "player.codec";
         out.push_back(std::move(slot));
     }
@@ -5716,7 +5717,7 @@ void collectPlayerBarControls(ShellState& state, std::vector<ControlSlotDesc>& o
         if (d.rect.left == volume.left && d.rect.top == volume.top &&
             d.rect.right == volume.right && d.rect.bottom == volume.bottom) {
             d.focusKey = "player.volume";
-            if (d.tooltip.empty()) d.tooltip = L"Volume (click icon to mute)";
+            if (d.tooltip.empty()) d.tooltip = ot::core::trW(L"Volume (click icon to mute)");
         }
     }
 }
@@ -5753,26 +5754,26 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         items.push_back(MenuItem::sep());
         {
             MenuItem mi;
-            mi.label = L"New queue";
+            mi.label = ot::core::trW(L"New queue");
             mi.action = [&state] { state.requestCreateQueue = true; };
             items.push_back(std::move(mi));
         }
         const bool hasUpcoming = queueFirstUpcoming(state) < static_cast<int>(state.queueRows.size());
         if (hasUpcoming) {
             MenuItem mi;
-            mi.label = L"Move upcoming to new queue";
+            mi.label = ot::core::trW(L"Move upcoming to new queue");
             mi.action = [&state] { state.requestMoveUpcomingToNewQueue = true; };
             items.push_back(std::move(mi));
         }
         {
             MenuItem mi;
-            mi.label = L"Rename current queue";
+            mi.label = ot::core::trW(L"Rename current queue");
             mi.action = [&state] { state.requestRenameQueue = true; };
             items.push_back(std::move(mi));
         }
         if (state.queueNames.size() > 1) {
             MenuItem mi;
-            mi.label = L"Delete current queue";
+            mi.label = ot::core::trW(L"Delete current queue");
             mi.destructive = true;
             mi.action = [&state] { state.requestDeleteQueueIndex = state.activeQueueIndex; };
             items.push_back(std::move(mi));
@@ -5818,7 +5819,7 @@ void collectQueueDrawerControls(ShellState& state, std::vector<ControlSlotDesc>&
         auto addSlot = makeButtonSlot(queueDrawerAddButtonRect(panel), [openQueueSwitcherMenu](const ShellInput&, const Rect& bounds) {
             openQueueSwitcherMenu(bounds);
         });
-        addSlot.tooltip = L"Queue switcher (new, move upcoming, rename, delete)";
+        addSlot.tooltip = ot::core::trW(L"Queue switcher (new, move upcoming, rename, delete)");
         out.push_back(std::move(addSlot));
     }
     out.push_back(makeButtonSlot(queueDrawerSmartOrderRect(panel), [&state](const ShellInput&, const Rect&) {
@@ -6478,13 +6479,13 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         model.librarySummary = std::to_wstring(s.localPlaylists.size()) + (s.localPlaylists.size() == 1 ? L" PLAYLIST · " : L" PLAYLISTS · ") +
                                std::to_wstring(s.likedTracks.size()) + (s.likedTracks.size() == 1 ? L" LIKED SONG" : L" LIKED SONGS");
         const bool current = s.playbackActive && !s.nowPlayingTitle.empty();
-        std::wstring title = L"Explore YouTube Music", sub = L"Discover trending releases, artists, radio & local lossless files.", cover;
+        std::wstring title = ot::core::trW(L"Explore YouTube Music"), sub = L"Discover trending releases, artists, radio & local lossless files.", cover;
         if (current) { title = s.nowPlayingTitle; sub = s.nowPlayingArtist; cover = s.nowPlayingCoverSource; }
         else if (!s.libraryHistory.empty()) { const auto& r = s.libraryHistory.front(); title = r.track; sub = r.artist; cover = r.coverSource; }
         else if (!s.likedTracks.empty()) { const auto& r = s.likedTracks.front(); title = r.title; sub = r.artist; cover = r.coverSource; }
         else if (!s.queueRows.empty()) { const auto& r = s.queueRows.front(); title = r.title; sub = r.artist; cover = r.coverSource; }
-        auto& hero = section(Kind::Hero, std::move(title), current ? L"Now playing" : std::move(sub));
-        hero.eyebrow = L"CONTINUE WHERE YOU LEFT OFF";
+        auto& hero = section(Kind::Hero, std::move(title), current ? ot::core::trW(L"Now playing") : std::move(sub));
+        hero.eyebrow = ot::core::trW(L"CONTINUE WHERE YOU LEFT OFF");
         hero.currentPlayback = current;
         hero.playbackPlaying = current && s.playbackPlaying;
         hero.items.push_back(item({}, {}, std::move(cover), "album", action(n++)));
@@ -6540,7 +6541,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         auto emitShelf = [&](std::string_view id) {
             if (id == "pins") {
                 if (!s.homePins.empty() && shelfVisible("pins")) {
-                    auto& pinned = section(Kind::Shelf, L"Pinned", L"YOUR SHORTCUTS");
+                    auto& pinned = section(Kind::Shelf, ot::core::trW(L"Pinned"), ot::core::trW(L"YOUR SHORTCUTS"));
                     for (const auto& p : s.homePins) {
                         auto openPin = [&s, p] {
                             if (p.kind == "playlist") {
@@ -6572,7 +6573,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                     }
                 }
             } else if (id == "daylist") {
-                auto& made = section(Kind::Shelf, L"Made for you", L"REFRESHED DAILY");
+                auto& made = section(Kind::Shelf, ot::core::trW(L"Made for you"), ot::core::trW(L"REFRESHED DAILY"));
                 made.action = [&s] { openHomeCustomizeMenu(s); };
                 made.actionLabel = L"Customize Home";
                 if (shelfVisible("daylist") && !s.daylistTitle.empty()) {
@@ -6590,7 +6591,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 made.items.back().cell.context = "create-blend";
             } else if (id == "coming-soon") {
                 if (!s.homeUpcomingReleases.empty() && shelfVisible("coming-soon")) {
-                    auto& sec = section(Kind::Shelf, L"Coming soon", L"ANNOUNCED RELEASES");
+                    auto& sec = section(Kind::Shelf, ot::core::trW(L"Coming soon"), ot::core::trW(L"ANNOUNCED RELEASES"));
                     for (size_t i = 0; i < s.homeUpcomingReleases.size(); ++i) {
                         const auto& r = s.homeUpcomingReleases[i];
                         auto fn = upcomingActions[i];
@@ -6600,7 +6601,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 }
             } else if (id == "recent") {
                 if (!s.libraryHistory.empty() && shelfVisible("recent")) {
-                    auto& sec = section(Kind::Shelf, L"Recently played");
+                    auto& sec = section(Kind::Shelf, ot::core::trW(L"Recently played"));
                     sec.action = recentShowAllAction; sec.actionLabel = L"Show all";
                     for (size_t i = 0; i < s.libraryHistory.size(); ++i) {
                         const auto& r = s.libraryHistory[i];
@@ -6611,8 +6612,8 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
             } else if (id == "discover") {
                 if (shelfVisible("discover")) {
                     if (s.homeShelves.empty() && s.homeShelvesLoading) {
-                        auto& loading = section(Kind::Loading, L"Discover",
-                                                (s.openCatalog == "mb" || s.openCatalog == "musicbrainz") ? L"MUSICBRAINZ" : L"YOUTUBE MUSIC");
+                        auto& loading = section(Kind::Loading, ot::core::trW(L"Discover"),
+                                                (s.openCatalog == "mb" || s.openCatalog == "musicbrainz") ? L"MUSICBRAINZ" : ot::core::trW(L"YOUTUBE MUSIC"));
                         (void)loading;
                     }
                     for (size_t si = 0; si < s.homeShelves.size(); ++si) {
@@ -6641,7 +6642,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
                 }
             } else if (id == "playlists") {
                 if (playlistCount && shelfVisible("playlists")) {
-                    auto& sec = section(Kind::Shelf, L"Your playlists");
+                    auto& sec = section(Kind::Shelf, ot::core::trW(L"Your playlists"));
                     sec.action = playlistShowAllAction; sec.actionLabel = L"Show all";
                     const bool liked = !s.likedTracks.empty() || s.localPlaylists.empty();
                     for (size_t i = 0; i < playlistCount; ++i) {
@@ -6668,8 +6669,8 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         };
         for (const auto& sid : order) emitShelf(sid);
         if (s.route == Route::Home && false) {
-            auto& sec = section(Kind::Message, L"OmniTune is free & open source",
-                                L"Star the project on GitHub or dismiss this reminder for 30 days.");
+            auto& sec = section(Kind::Message, ot::core::trW(L"OmniTune is free & open source"),
+                                ot::core::trW(L"Star the project on GitHub or dismiss this reminder for 30 days."));
             sec.action = action(n++); sec.actionLabel = L"View on GitHub";
             sec.items.push_back(item(L"Remind me later", {}, {}, {}, action(n++)));
         }
@@ -6686,50 +6687,50 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         auto& back = section(Kind::Message, s.searchMoodTitle);
         back.action = action(n++); back.actionLabel = L"All moods & genres";
         if (!s.searchMoodError.empty()) {
-            auto& error = section(Kind::Message, L"Could not load mood", s.searchMoodError);
+            auto& error = section(Kind::Message, ot::core::trW(L"Could not load mood"), s.searchMoodError);
             error.action = action(n++); error.actionLabel = L"Try again";
-        } else if (s.searchMoodLoading) section(Kind::Message, L"Finding music for this mood…");
+        } else if (s.searchMoodLoading) section(Kind::Message, ot::core::trW(L"Finding music for this mood…"));
         else {
             for (const auto& shelf : s.searchMoodShelves) {
                 auto& sec = section(Kind::Shelf, shelf.title);
                 for (const auto& r : shelf.items)
                     sec.items.push_back(item(r.title, r.subtitle, r.coverSource, "playlist", action(n++)));
             }
-            if (s.searchMoodShelves.empty()) section(Kind::Message, L"No music was returned for this mood.");
+            if (s.searchMoodShelves.empty()) section(Kind::Message, ot::core::trW(L"No music was returned for this mood."));
         }
         return model;
     }
     if (s.query.empty()) {
         if (!s.recentSearches.empty()) {
-            auto& sec = section(Kind::Tiles, L"Recent searches");
+            auto& sec = section(Kind::Tiles, ot::core::trW(L"Recent searches"));
             sec.action = action(n++); sec.actionLabel = L"Clear recent";
             for (const auto& r : s.recentSearches) {
                 auto open = action(n++); auto remove = action(n++);
                 sec.items.push_back(item(r.title, r.subtitle, {}, "search", std::move(open), std::move(remove)));
             }
         }
-        auto& moods = section(Kind::Tiles, L"Moods & moments", L"YOUTUBE MUSIC");
+        auto& moods = section(Kind::Tiles, ot::core::trW(L"Moods & moments"), ot::core::trW(L"YOUTUBE MUSIC"));
         if (!s.searchMoodsError.empty()) {
             moods.subtitle = s.searchMoodsError; moods.action = action(n++); moods.actionLabel = L"Try again";
         } else if (s.searchMoods.empty() && (s.searchMoodsLoading || !s.searchMoodsLoaded)) {
             moods.kind = Kind::Loading;
-            moods.subtitle = L"Loading moods\u2026";
-        } else if (s.searchMoods.empty()) moods.subtitle = L"No moods or genres are available right now.";
+            moods.subtitle = ot::core::trW(L"Loading moods\u2026");
+        } else if (s.searchMoods.empty()) moods.subtitle = ot::core::trW(L"No moods or genres are available right now.");
         else for (const auto& r : s.searchMoods) {
             moods.items.push_back(item(r.title, r.section, {}, "music-note", action(n++)));
             moods.items.back().tintRgb = r.color;
         }
         return model;
     }
-    if (s.searchInProgress) { section(Kind::Loading, L"Searching…"); return model; }
+    if (s.searchInProgress) { section(Kind::Loading, ot::core::trW(L"Searching…")); return model; }
     if (!s.searchError.empty()) {
-        auto& error = section(Kind::Message, L"Search failed", s.searchError);
+        auto& error = section(Kind::Message, ot::core::trW(L"Search failed"), s.searchError);
         error.action = action(n++); error.actionLabel = L"Retry search";
         return model;
     }
     const auto indices = visibleSearchIndices(s);
     if (indices.empty() && !s.searchHasMore) {
-        section(Kind::Message, L"No matching results", L"Check the spelling or try another search.");
+        section(Kind::Message, ot::core::trW(L"No matching results"), ot::core::trW(L"Check the spelling or try another search."));
         return model;
     }
     // Retain source order within each kind; each legacy result supplies open and queue actions.
@@ -6791,7 +6792,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         if (best != model.sections.end() && !best->items.empty()) {
             HomeSearchSection top;
             top.kind = Kind::Top;
-            top.title = L"Top result";
+            top.title = ot::core::trW(L"Top result");
             if (tracks != model.sections.end() && tracks->items.size() > 4) {
                 top.action = action(2); // Songs filter
                 top.actionLabel = L"Show all";
@@ -6806,7 +6807,7 @@ HomeSearchModel makeHomeSearchModel(ShellState& s) {
         }
     }
     if (s.searchHasMore) {
-        auto& more = section(Kind::Message, s.searchLoadingMore ? L"Loading more results…" : L"More results");
+        auto& more = section(Kind::Message, s.searchLoadingMore ? ot::core::trW(L"Loading more results…") : ot::core::trW(L"More results"));
         more.action = action(n++); more.actionLabel = L"Load more";
     }
     return model;
@@ -6905,7 +6906,7 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         if (state.miniPlayerHovered) {
             const Rect play = miniPlayerPlayRect("square", width, height);
             r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, play.height() * 0.5f);
-            paintButtonLabel(r, state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play", play,
+            paintButtonLabel(r, state.playbackConnecting ? ot::core::trW(L"Cancel") : state.playbackPlaying ? ot::core::trW(L"Pause") : ot::core::trW(L"Play"), play,
                              compactSq ? 10.0f : 11.0f,
                              state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, true);
             const Rect like = miniPlayerLikeRect("square", width, height);
@@ -6940,7 +6941,7 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
         r.drawText(artist, {76.0f, 42.0f, 398.0f, 62.0f}, 11.0f, state.theme.fgTertiary);
         const Rect play = miniPlayerPlayRect("wide");
         r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, play.height() * 0.5f);
-        paintButtonLabel(r, state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play", play,
+        paintButtonLabel(r, state.playbackConnecting ? ot::core::trW(L"Cancel") : state.playbackPlaying ? ot::core::trW(L"Pause") : ot::core::trW(L"Play"), play,
                          10.0f, state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, true);
         const Rect like = miniPlayerLikeRect("wide");
         r.fillRect(like, state.theme.bgRaised, like.height() * 0.5f);
@@ -6992,7 +6993,7 @@ void paintMiniPlayer(ot::gfx::Renderer& r, const ShellState& state) {
 
     const Rect play = miniPlayerPlayRect();
     r.fillRect(play, state.playbackActive ? state.theme.accent : state.theme.bgRaised, play.height() * 0.5f);
-    r.drawText(state.playbackConnecting ? L"Cancel" : state.playbackPlaying ? L"Pause" : L"Play",
+    r.drawText(state.playbackConnecting ? ot::core::trW(L"Cancel") : state.playbackPlaying ? ot::core::trW(L"Pause") : ot::core::trW(L"Play"),
                {play.left + 2.0f, play.top + 13.0f,
                    play.right - 2.0f, play.bottom - 10.0f}, 10.0f,
                state.playbackActive ? state.theme.bgBase : state.theme.fgTertiary, TextAlign::Center, true);

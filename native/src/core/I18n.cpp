@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <nlohmann/json.hpp>
 
 namespace ot::core {
@@ -15,6 +16,21 @@ namespace ot::core {
 using nlohmann::json;
 
 namespace {
+
+#include "core/I18nDates.inc"
+
+const DateData& findDateData(std::string_view language) {
+    for (const auto& d : kDateData) {
+        if (language == d.code) return d;
+    }
+    return kDateData[1]; // "en"
+}
+
+int dayOfWeekSun0(int year, int month1to12, int day) {
+    static constexpr int t[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    int y = year - (month1to12 < 3 ? 1 : 0);
+    return (y + y / 4 - y / 100 + y / 400 + t[month1to12 - 1] + day) % 7;
+}
 
 const std::vector<Language> kLanguages = {
     {"en", "English"}, {"tr", "T\u00fcrk\u00e7e"}, {"de", "Deutsch"}, {"es", "Espa\u00f1ol"},
@@ -311,24 +327,149 @@ std::string I18n::formatNumber(std::string_view language, double value, int deci
 }
 
 std::string I18n::longDate(std::string_view language, int year, int month1to12, int day) {
-    const std::string m = monthName(language, month1to12);
-    if (m.empty()) return std::to_string(year);
+    return toUtf8(formatDate(language, year, month1to12, day, false, -1));
+}
+
+std::wstring I18n::monthNameW(std::string_view language, int month1to12) {
+    if (month1to12 < 1 || month1to12 > 12) return {};
+    return findDateData(language).months[month1to12 - 1];
+}
+
+std::wstring I18n::weekdayShort(std::string_view language, int weekday0SunTo6Sat) {
+    if (weekday0SunTo6Sat < 0 || weekday0SunTo6Sat > 6) return {};
+    return findDateData(language).weekdays[weekday0SunTo6Sat];
+}
+
+std::wstring I18n::formatDate(std::string_view language, int year, int month1to12, int day,
+                              bool includeWeekday, int weekday0SunTo6Sat) {
+    if (month1to12 < 1 || month1to12 > 12) return std::to_wstring(year);
+    const DateData& d = findDateData(language);
+    const std::wstring m = d.months[month1to12 - 1];
+    std::wstring core;
     if (language == "ja" || language == "zh") {
-        return std::to_string(year) + "\u5e74" + m + std::to_string(day) + "\u65e5";
+        core = std::to_wstring(year) + L"\u5e74" + std::to_wstring(month1to12) + L"\u6708" + std::to_wstring(day) + L"\u65e5";
+    } else if (language == "ko") {
+        core = std::to_wstring(year) + L"\ub144 " + m + L" " + std::to_wstring(day) + L"\uc77c";
+    } else if (language == "de") {
+        core = std::to_wstring(day) + L". " + m + L" " + std::to_wstring(year);
+    } else if (language == "es" || language == "pt") {
+        core = std::to_wstring(day) + L" de " + m + L" de " + std::to_wstring(year);
+    } else if (language == "ru") {
+        core = std::to_wstring(day) + L" " + m + L" " + std::to_wstring(year) + L" \u0433.";
+    } else if (language == "uk") {
+        core = std::to_wstring(day) + L" " + m + L" " + std::to_wstring(year) + L" \u0440.";
+    } else if (language == "tr" || language == "fr" || language == "id") {
+        core = std::to_wstring(day) + L" " + m + L" " + std::to_wstring(year);
+    } else {
+        core = m + L" " + std::to_wstring(day) + L", " + std::to_wstring(year);
     }
-    if (language == "ko") {
-        return std::to_string(year) + "\ub144 " + m + " " + std::to_string(day) + "\uc77c";
+    if (includeWeekday) {
+        const int wd = (weekday0SunTo6Sat >= 0 && weekday0SunTo6Sat <= 6)
+                           ? weekday0SunTo6Sat
+                           : dayOfWeekSun0(year, month1to12, day);
+        const std::wstring wname = d.weekdays[wd];
+        if (language == "ja" || language == "zh" || language == "ko") return core + L" (" + wname + L")";
+        if (language == "tr" || language == "ru" || language == "uk") return core + L" " + wname;
+        return wname + L", " + core;
     }
-    if (language == "de") {
-        return std::to_string(day) + ". " + m + " " + std::to_string(year);
+    return core;
+}
+
+std::wstring I18n::formatRelativeTime(std::string_view language, long long eventUnixSec, long long nowUnixSec) {
+    const long long delta = nowUnixSec - eventUnixSec;
+    if (delta < 60) {
+        if (language == "tr") return L"\u015fimdi";
+        if (language == "de") return L"gerade eben";
+        if (language == "es") return L"ahora mismo";
+        if (language == "fr") return L"\u00e0 l'instant";
+        if (language == "pt") return L"agora mesmo";
+        if (language == "ru") return L"\u0442\u043e\u043b\u044c\u043a\u043e \u0447\u0442\u043e";
+        if (language == "uk") return L"\u0449\u043e\u0439\u043d\u043e";
+        if (language == "id") return L"baru saja";
+        if (language == "ja") return L"\u305f\u3063\u305f\u4eca";
+        if (language == "ko") return L"\ubc29\uae08 \uc804";
+        if (language == "zh") return L"\u521a\u521a";
+        return L"just now";
     }
-    if (language == "es" || language == "pt") {
-        return std::to_string(day) + " de " + m + " de " + std::to_string(year);
+    if (delta < 3600) {
+        const long long n = delta / 60;
+        const std::wstring ns = std::to_wstring(n);
+        if (language == "tr") return ns + L" dk \u00f6nce";
+        if (language == "de") return L"vor " + ns + L" Min.";
+        if (language == "es") return L"hace " + ns + L" min";
+        if (language == "fr") return L"il y a " + ns + L" min";
+        if (language == "pt") return L"h\u00e1 " + ns + L" min";
+        if (language == "ru") return ns + L" \u043c\u0438\u043d \u043d\u0430\u0437\u0430\u0434";
+        if (language == "uk") return ns + L" \u0445\u0432 \u0442\u043e\u043c\u0443";
+        if (language == "id") return ns + L" mnt lalu";
+        if (language == "ja") return ns + L"\u5206\u524d";
+        if (language == "ko") return ns + L"\ubd84 \uc804";
+        if (language == "zh") return ns + L"\u5206\u949f\u524d";
+        return ns + L"m ago";
     }
-    if (language == "tr" || language == "fr" || language == "ru" || language == "uk" || language == "id") {
-        return std::to_string(day) + " " + m + " " + std::to_string(year);
+    if (delta < 86400) {
+        const long long n = delta / 3600;
+        const std::wstring ns = std::to_wstring(n);
+        if (language == "tr") return ns + L" sa \u00f6nce";
+        if (language == "de") return L"vor " + ns + L" Std.";
+        if (language == "es") return L"hace " + ns + L" h";
+        if (language == "fr") return L"il y a " + ns + L" h";
+        if (language == "pt") return L"h\u00e1 " + ns + L" h";
+        if (language == "ru") return ns + L" \u0447 \u043d\u0430\u0437\u0430\u0434";
+        if (language == "uk") return ns + L" \u0433\u043e\u0434 \u0442\u043e\u043c\u0443";
+        if (language == "id") return ns + L" jam lalu";
+        if (language == "ja") return ns + L"\u6642\u9593\u524d";
+        if (language == "ko") return ns + L"\uc2dc\uac04 \uc804";
+        if (language == "zh") return ns + L"\u5c0f\u65f6\u524d";
+        return ns + L"h ago";
     }
-    return m + " " + std::to_string(day) + ", " + std::to_string(year);
+    if (delta < 86400LL * 30) {
+        const long long n = delta / 86400;
+        const std::wstring ns = std::to_wstring(n);
+        if (language == "tr") return ns + L" g \u00f6nce";
+        if (language == "de") return L"vor " + ns + L" Tg.";
+        if (language == "es") return L"hace " + ns + L" d";
+        if (language == "fr") return L"il y a " + ns + L" j";
+        if (language == "pt") return L"h\u00e1 " + ns + L" d";
+        if (language == "ru") return ns + L" \u0434\u043d. \u043d\u0430\u0437\u0430\u0434";
+        if (language == "uk") return ns + L" \u0434\u043d. \u0442\u043e\u043c\u0443";
+        if (language == "id") return ns + L" hari lalu";
+        if (language == "ja") return ns + L"\u65e5\u524d";
+        if (language == "ko") return ns + L"\uc77c \uc804";
+        if (language == "zh") return ns + L"\u5929\u524d";
+        return ns + L"d ago";
+    }
+    std::time_t tt = static_cast<std::time_t>(eventUnixSec);
+    std::tm tmv{};
+    gmtime_s(&tmv, &tt);
+    return formatDate(language, tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, false, tmv.tm_wday);
+}
+
+std::wstring I18n::countryName(std::string_view language, std::string_view isoAlpha2,
+                               std::string_view fallbackEnglish) {
+    std::string code(isoAlpha2);
+    for (char& ch : code) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (code.size() == 2) {
+        std::wstring langTag = L"en";
+        if (language == "tr") langTag = L"tr";
+        else if (language == "de") langTag = L"de";
+        else if (language == "es") langTag = L"es";
+        else if (language == "fr") langTag = L"fr";
+        else if (language == "pt") langTag = L"pt-BR";
+        else if (language == "ru") langTag = L"ru";
+        else if (language == "uk") langTag = L"uk";
+        else if (language == "id") langTag = L"id";
+        else if (language == "ja") langTag = L"ja";
+        else if (language == "ko") langTag = L"ko";
+        else if (language == "zh") langTag = L"zh-CN";
+        const std::wstring localeTag = langTag + L"-" + toWide(code);
+        wchar_t buf[128]{};
+        if (::GetLocaleInfoEx(localeTag.c_str(), LOCALE_SLOCALIZEDCOUNTRYNAME, buf, 128) > 0 && buf[0] != 0) {
+            return std::wstring(buf);
+        }
+    }
+    if (!fallbackEnglish.empty()) return toWide(fallbackEnglish);
+    return toWide(code);
 }
 
 void I18n::load(std::string_view languageCode, const fs::path& assetsDir) {
@@ -360,14 +501,19 @@ void I18n::loadImpl(std::string_view languageCode, const fs::path* assetsDir) {
     catalog("en.json", englishStrings, englishPlurals);
 
     std::map<std::string, std::string, std::less<>> englishToKey;
+    std::map<std::string, std::string, std::less<>> englishLowerToKey;
     for (const auto& [catalogKey, value] : englishStrings) {
-        englishToKey.emplace(applyBrand(value), catalogKey);
+        const std::string branded = applyBrand(value);
+        englishToKey.emplace(branded, catalogKey);
         englishToKey.emplace(value, catalogKey);
+        englishLowerToKey.emplace(lowercaseAscii(branded), catalogKey);
+        englishLowerToKey.emplace(lowercaseAscii(value), catalogKey);
     }
 
     _strings.clear();
     _plurals.clear();
     _englishToCatalogKey = std::move(englishToKey);
+    _englishLowerToCatalogKey = std::move(englishLowerToKey);
 
     if (lang == "en") {
         _strings = std::move(englishStrings);
@@ -388,34 +534,59 @@ void I18n::loadImpl(std::string_view languageCode, const fs::path* assetsDir) {
 std::string I18n::tr(std::string_view key) const {
     if (key.empty()) return std::string(key);
 
+    const std::string keyStr(key);
+    const std::string lower = lowercaseAscii(key);
+
     if (_current == "tr") {
-        if (const auto it = _strings.find(std::string(key)); it != _strings.end()) return applyBrand(it->second);
+        if (const auto it = _strings.find(keyStr); it != _strings.end()) {
+            // If key is a Turkish catalog key that exists in en.json, keep Turkish key itself unless
+            // it's an OmniTune English->English fallback key (value == key).
+            return applyBrand(keyStr);
+        }
         const auto& extra = extraEnglishToTurkish();
-        if (const auto it = extra.find(lowercaseAscii(key)); it != extra.end()) return it->second;
-        if (const auto it = _englishToCatalogKey.find(std::string(key)); it != _englishToCatalogKey.end())
-            return it->second;
-        return applyBrand(std::string(key));
+        if (const auto it = extra.find(lower); it != extra.end()) return it->second;
+        if (const auto it = _englishToCatalogKey.find(keyStr); it != _englishToCatalogKey.end())
+            return applyBrand(it->second);
+        if (const auto it = _englishLowerToCatalogKey.find(lower); it != _englishLowerToCatalogKey.end())
+            return applyBrand(it->second);
+        return applyBrand(keyStr);
     }
 
-    if (const auto it = _strings.find(std::string(key)); it != _strings.end() && !it->second.empty())
+    if (const auto it = _strings.find(keyStr); it != _strings.end() && !it->second.empty())
         return applyBrand(it->second);
 
     const auto& extra = extraEnglishToTurkish();
-    const auto extraIt = extra.find(lowercaseAscii(key));
-    const std::string catalogKey =
-        extraIt != extra.end() ? extraIt->second
-                               : (_englishToCatalogKey.count(std::string(key))
-                                      ? _englishToCatalogKey.at(std::string(key))
-                                      : std::string());
+    const auto extraIt = extra.find(lower);
+    std::string catalogKey;
+    if (extraIt != extra.end()) {
+        catalogKey = extraIt->second;
+    } else if (const auto itExact = _englishToCatalogKey.find(keyStr); itExact != _englishToCatalogKey.end()) {
+        catalogKey = itExact->second;
+    } else if (const auto itLower = _englishLowerToCatalogKey.find(lower); itLower != _englishLowerToCatalogKey.end()) {
+        catalogKey = itLower->second;
+    }
     if (!catalogKey.empty()) {
         if (const auto it = _strings.find(catalogKey); it != _strings.end() && !it->second.empty())
             return applyBrand(it->second);
     }
-    return applyBrand(std::string(key));
+    return applyBrand(keyStr);
 }
 
 std::string I18n::tr(std::string_view key, const std::vector<std::string>& args) const {
     return formatPlaceholders(tr(key), args);
+}
+
+std::wstring I18n::trW(std::wstring_view key) const {
+    if (key.empty()) return {};
+    return toWide(tr(toUtf8(key)));
+}
+
+std::wstring I18n::trW(std::wstring_view key, const std::vector<std::wstring>& args) const {
+    if (key.empty()) return {};
+    std::vector<std::string> uargs;
+    uargs.reserve(args.size());
+    for (const auto& a : args) uargs.push_back(toUtf8(a));
+    return toWide(tr(toUtf8(key), uargs));
 }
 
 std::string I18n::plural(std::string_view key, long long count, const std::vector<std::string>& extra) const {
