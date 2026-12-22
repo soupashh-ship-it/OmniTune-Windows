@@ -764,7 +764,7 @@ bool downloadInstaller(const ReleaseInfo& release, const ReleaseAsset& asset,
             const fs::path setup = extracted / L"OmniTuneSetup.exe";
             // If ZIP signature was already verified against pinned key, still enforce PE, version, and
             // Authenticode (when present) on the extracted setup executable.
-            if (!verifyProductExecutable(setup, release.version, {}, zipSigVerified ? std::string_view{} : pinnedKey, error)) {
+            if (!verifyProductExecutable(setup, release.version, {}, pinnedKey, error, zipSigVerified)) {
                 std::error_code ec; fs::remove_all(stage, ec);
                 return false;
             }
@@ -802,7 +802,7 @@ bool verifyProductExecutable(const fs::path& executable, const std::string& expe
 
 bool verifyProductExecutable(const fs::path& executable, const std::string& expectedVersion,
                              std::string_view signatureHexOrB64, std::string_view pinnedPublicKeyHex,
-                             std::string& error) {
+                             std::string& error, bool skipPinnedSignatureCheck) {
     error.clear();
     std::ifstream file(executable, std::ios::binary);
     IMAGE_DOS_HEADER dos{};
@@ -857,7 +857,7 @@ bool verifyProductExecutable(const fs::path& executable, const std::string& expe
 
     // Primary release signing check: pinned ECDSA P-256 signature verification.
     // Authenticode alone does not bypass the pinned release key.
-    if (signatureRequired(pinnedPublicKeyHex)) {
+    if (!skipPinnedSignatureCheck && signatureRequired(pinnedPublicKeyHex)) {
         if (pinnedPublicKeyHex.empty()) {
             error = "Release signature verification is required, but no P-256 public key is pinned.";
             return false;

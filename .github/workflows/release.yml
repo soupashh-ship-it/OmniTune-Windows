@@ -58,6 +58,7 @@ jobs:
           OT_EVENT_NAME: ${{ github.event_name }}
           OT_INPUT_TAG: ${{ inputs.tag }}
           OT_REF_NAME: ${{ github.ref_name }}
+          OMNITUNE_RELEASE_SIGNING_KEY_PEM: ${{ secrets.OMNITUNE_RELEASE_SIGNING_KEY_PEM }}
         run: |
           $ErrorActionPreference = 'Stop'
           $cmake = Get-Content native\CMakeLists.txt -Raw
@@ -66,7 +67,7 @@ jobs:
           }
           $nativeVersion = $Matches[1]
           $tag = if ($env:OT_EVENT_NAME -eq 'workflow_dispatch') { $env:OT_INPUT_TAG } else { $env:OT_REF_NAME }
-          $tagVersion = $tag.TrimStart('v', 'V')
+          $tagVersion = $tag -replace '^[vV]', ''
           if ($tagVersion -ne $nativeVersion) { throw "Release tag $tag does not match native version $nativeVersion." }
 
           .\tools\package.ps1 -SkipBuild
@@ -103,7 +104,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = if ($env:OT_EVENT_NAME -eq 'workflow_dispatch') { $env:OT_INPUT_TAG } else { $env:OT_REF_NAME }
-          $ver = $tag.TrimStart('v', 'V')
+          $ver = $tag -replace '^[vV]', ''
           $notes = 'dist\RELEASE_NOTES.md'
           if (-not (Test-Path $notes)) { throw "Generated release notes missing: $notes" }
 

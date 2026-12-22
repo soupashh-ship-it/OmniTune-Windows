@@ -373,10 +373,15 @@ bool parseLaunchOptions(int argc, wchar_t** argv, LaunchOptions& launch, bool& l
                 immediateExitCode = 87;
                 return false;
             }
-            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+            auto isCliFlag = [](const wchar_t* s) {
+                if (!s) return false;
+                const std::wstring_view sv(s);
+                return sv.starts_with(L"--") || sv == L"-h" || sv == L"/?";
+            };
+            if (i + 1 < argc && !isCliFlag(argv[i + 1])) {
                 const std::wstring routeId = argv[++i];
                 launch.routeId = routeId == L"_" ? std::string{} : ot::core::toUtf8(routeId);
-                if (i + 1 < argc && argv[i + 1][0] != L'-') launch.routeTitle = argv[++i];
+                if (i + 1 < argc && !isCliFlag(argv[i + 1])) launch.routeTitle = argv[++i];
             }
             launchRequested = true;
             continue;

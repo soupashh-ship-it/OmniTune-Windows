@@ -430,6 +430,7 @@ struct PodcastMsgPayload {
         ChaptersDone,
         TranscriptDone,
         OpmlDone,
+        OpmlExportDone,
     } kind = Kind::SearchDone;
     std::vector<ot::podcasts::PodcastShow> shows;
     std::optional<ot::podcasts::PodcastShow> show;
@@ -1109,6 +1110,10 @@ bool SocialPodcastController::handleWindowMessage(UINT message, WPARAM wparam, L
                                   : ot::core::toWide(p->error),
                               ot::core::nowUnixMs());
             _impl->syncPodcastsUi(state);
+        } else if (p->kind == PodcastMsgPayload::Kind::OpmlExportDone) {
+            const bool ok = p->opmlAddedCount > 0;
+            ot::ui::pushToast(state, ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                              ok ? L"Exported podcast OPML." : L"Could not export OPML.", ot::core::nowUnixMs());
         } else if (p->kind == PodcastMsgPayload::Kind::DownloadDone) {
             if (!p->localFile.empty()) {
                 if (p->autoPlay && actions.playLocalFile) {
@@ -1233,8 +1238,17 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
     }
     if (state.requestCastTogglePause) {
         state.requestCastTogglePause = false;
-        _impl->svc->cast.togglePause();
-        _impl->syncCastUi(state);
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        shared->spawn([shared, target] {
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            shared->cast.togglePause();
+            if (!shared->shuttingDown.load(std::memory_order_acquire) && target) {
+                auto msg = std::make_unique<CastMsgPayload>();
+                msg->kind = CastMsgPayload::Kind::SyncStatus;
+                (void)shared->postCast(target, std::move(msg));
+            }
+        });
         handled = true;
     }
     if (state.requestCastDisconnect) {
@@ -1254,15 +1268,34 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
     if (state.requestCastVolumeDelta != 0) {
         const int nextVol = std::clamp(state.castVolumePercent + state.requestCastVolumeDelta, 0, 100);
         state.requestCastVolumeDelta = 0;
-        _impl->svc->cast.setVolume(nextVol);
-        _impl->syncCastUi(state);
+        state.castVolumePercent = nextVol;
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        shared->spawn([shared, target, nextVol] {
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            shared->cast.setVolume(nextVol);
+            if (!shared->shuttingDown.load(std::memory_order_acquire) && target) {
+                auto msg = std::make_unique<CastMsgPayload>();
+                msg->kind = CastMsgPayload::Kind::SyncStatus;
+                (void)shared->postCast(target, std::move(msg));
+            }
+        });
         handled = true;
     }
     if (state.requestCastSeekMs >= 0) {
         const int64_t ms = state.requestCastSeekMs;
         state.requestCastSeekMs = -1;
-        _impl->svc->cast.seek(ms);
-        _impl->syncCastUi(state);
+        auto shared = _impl->svc;
+        HWND target = _impl->hwnd;
+        shared->spawn([shared, target, ms] {
+            if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+            shared->cast.seek(ms);
+            if (!shared->shuttingDown.load(std::memory_order_acquire) && target) {
+                auto msg = std::make_unique<CastMsgPayload>();
+                msg->kind = CastMsgPayload::Kind::SyncStatus;
+                (void)shared->postCast(target, std::move(msg));
+            }
+        });
         handled = true;
     }
 
@@ -1910,9 +1943,21 @@ bool SocialPodcastController::drainRequests(ot::ui::ShellState& state, const Soc
         state.requestPodcastExportOpml = false;
         fs::path opml;
         if (chooseOpmlSaveFile(_impl->hwnd, opml)) {
-            const bool ok = _impl->svc->podcasts.exportOpml(opml);
-            ot::ui::pushToast(state, ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
-                              ok ? L"Exported podcast OPML." : L"Could not export OPML.", ot::core::nowUnixMs());
+            auto shared = _impl->svc;
+            HWND target = _impl->hwnd;
+            if (!target) {
+                const bool ok = shared->podcasts.exportOpml(opml);
+                ot::ui::pushToast(state, ok ? ot::ui::ToastKind::Success : ot::ui::ToastKind::Error,
+                                  ok ? L"Exported podcast OPML." : L"Could not export OPML.", ot::core::nowUnixMs());
+            } else {
+                shared->spawn([shared, target, opml = std::move(opml), postPodcastPayload] {
+                    if (shared->shuttingDown.load(std::memory_order_acquire)) return;
+                    auto msg = std::make_unique<PodcastMsgPayload>();
+                    msg->kind = PodcastMsgPayload::Kind::OpmlExportDone;
+                    msg->opmlAddedCount = shared->podcasts.exportOpml(opml) ? 1 : 0;
+                    postPodcastPayload(shared, target, std::move(msg));
+                });
+            }
         }
         handled = true;
     }

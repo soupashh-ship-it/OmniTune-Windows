@@ -195,6 +195,8 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
     std::mutex sessionMu;
     std::shared_ptr<std::atomic<bool>> sessionAlive = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<int>> activeAudioStreams = std::make_shared<std::atomic<int>>(0);
+    std::mutex cmdMu;
+    std::deque<PendingCmd> pendingCmds;
     BoundedWorkerPool audioPool{2, 4};
     BoundedWorkerPool apiPool{4, 64};
     bool storeLoaded = false;
@@ -255,6 +257,14 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
         if (server) server->stop();
         audioPool.drain(permanent);
         apiPool.drain(permanent);
+        std::deque<PendingCmd> dropped;
+        {
+            std::scoped_lock lock(cmdMu);
+            dropped.swap(pendingCmds);
+        }
+        for (auto& cmd : dropped) {
+            if (cmd.reply) cmd.reply(ot::remote::Response::error(503));
+        }
     }
 
     void shutdown() {
@@ -391,11 +401,28 @@ struct RemoteController::Impl : public std::enable_shared_from_this<RemoteContro
                 reply(Response::error(503));
                 return;
             }
-            auto pending = std::make_unique<PendingCmd>(PendingCmd{std::move(call.body), std::move(reply)});
-            if (::PostMessageW(hwnd, RemoteController::kCmdMessage, 0, reinterpret_cast<LPARAM>(pending.get()))) {
-                pending.release();
-            } else {
-                pending->reply(Response::error(503));
+            bool postOk = false;
+            {
+                std::scoped_lock lock(cmdMu);
+                if (pendingCmds.size() < 128) {
+                    pendingCmds.push_back(PendingCmd{std::move(call.body), std::move(reply)});
+                    postOk = true;
+                }
+            }
+            if (!postOk) {
+                reply(Response::error(503));
+                return;
+            }
+            if (!::PostMessageW(hwnd, RemoteController::kCmdMessage, 0, 0)) {
+                std::optional<PendingCmd> failed;
+                {
+                    std::scoped_lock lock(cmdMu);
+                    if (!pendingCmds.empty()) {
+                        failed = std::move(pendingCmds.back());
+                        pendingCmds.pop_back();
+                    }
+                }
+                if (failed && failed->reply) failed->reply(Response::error(503));
             }
             return;
         }
@@ -1084,29 +1111,33 @@ void RemoteController::publishLibrary(const ot::core::LikedTracksStore& liked,
     _impl->libraryJsonStr = std::move(nextLib);
 }
 
-void RemoteController::handleCmdMessage(LPARAM lparam, const CommandExecutor& exec) {
-    std::unique_ptr<PendingCmd> req(reinterpret_cast<PendingCmd*>(lparam));
-    if (!req || !req->reply) return;
-
-    std::vector<ot::catalog::Track> copy;
-    const std::vector<ot::catalog::Track>* listPtr = nullptr;
-    if (req->body.contains("list") && req->body["list"].is_string()) {
-        const std::string key = req->body["list"].get<std::string>();
-        std::scoped_lock lock(_impl->listMu);
-        if (const auto it = _impl->lists.find(key); it != _impl->lists.end()) {
-            copy = it->second;
-            listPtr = &copy;
-        }
+void RemoteController::handleCmdMessage(LPARAM /*lparam*/, const CommandExecutor& exec) {
+    std::deque<PendingCmd> batch;
+    {
+        std::scoped_lock lock(_impl->cmdMu);
+        batch.swap(_impl->pendingCmds);
     }
-
-    std::string toastErr;
-    const bool ok = exec ? exec(req->body, listPtr, &toastErr) : false;
-    if (ok) {
-        req->reply(ot::remote::Response::json(200, "{\"ok\":true}"));
-    } else if (!toastErr.empty()) {
-        req->reply(ot::remote::Response::json(409, json({{"ok", false}, {"toast", toastErr}}).dump()));
-    } else {
-        req->reply(ot::remote::Response::error(400));
+    for (auto& req : batch) {
+        if (!req.reply) continue;
+        std::vector<ot::catalog::Track> copy;
+        const std::vector<ot::catalog::Track>* listPtr = nullptr;
+        if (req.body.contains("list") && req.body["list"].is_string()) {
+            const std::string key = req.body["list"].get<std::string>();
+            std::scoped_lock lock(_impl->listMu);
+            if (const auto it = _impl->lists.find(key); it != _impl->lists.end()) {
+                copy = it->second;
+                listPtr = &copy;
+            }
+        }
+        std::string toastErr;
+        const bool ok = exec ? exec(req.body, listPtr, &toastErr) : false;
+        if (ok) {
+            req.reply(ot::remote::Response::json(200, "{\"ok\":true}"));
+        } else if (!toastErr.empty()) {
+            req.reply(ot::remote::Response::json(409, json({{"ok", false}, {"toast", toastErr}}).dump()));
+        } else {
+            req.reply(ot::remote::Response::error(400));
+        }
     }
 }
 

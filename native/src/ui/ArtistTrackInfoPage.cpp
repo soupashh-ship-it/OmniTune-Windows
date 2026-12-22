@@ -555,7 +555,7 @@ void populateArtistPage(CollapsingHeader& page, ShellState& state) {
         const bool pinned = std::any_of(state.homePins.begin(), state.homePins.end(),
                                         [&state](const auto& p) { return p.kind == "artist" && p.id == state.artistId; });
         std::vector<MenuItem> items;
-        items.push_back({L"Play next", "play", {}, [&state] { state.requestArtistQueueTopTracks = true; }});
+        items.push_back({L"Play next", "play", {}, [&state] { state.requestArtistPlayNextTopTracks = true; }});
         items.push_back({L"Add to queue", "queue", {}, [&state] { state.requestArtistQueueTopTracks = true; }});
         items.push_back({L"Start artist radio", "radio", {}, [&state] { state.requestArtistStartRadio = true; }});
         items.push_back(MenuItem::sep());

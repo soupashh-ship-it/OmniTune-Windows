@@ -118,12 +118,14 @@ def check_dump(dump_dir: Path, fixture: Path | None) -> None:
     check(defaults.get("lyricsSources") == "betterlyrics,apple,lrclib,spotify,kugou,-netease",
           "settings: lyricsSources default drifted")
 
-    if fixture and fixture.exists():
-        real = load_json(fixture)
-        missing = sorted(set(real) - set(defaults))
-        extra = sorted(set(defaults) - set(real) - KNOWN_POST_V021_KEYS)
-        check(not missing, f"fixture: native is missing keys present in real v0.2.1 data: {missing}")
-        check(not extra, f"fixture: native adds unexpected keys absent from real v0.2.1 data: {extra}")
+    if fixture:
+        check(fixture.is_file(), f"fixture: file not found: {fixture}")
+        if fixture.is_file():
+            real = load_json(fixture)
+            missing = sorted(set(real) - set(defaults))
+            extra = sorted(set(defaults) - set(real) - KNOWN_POST_V021_KEYS)
+            check(not missing, f"fixture: native is missing keys present in real v0.2.1 data: {missing}")
+            check(not extra, f"fixture: native adds unexpected keys absent from real v0.2.1 data: {extra}")
 
     actions = load_json(shortcuts_path)
     check(len(actions) == EXPECTED_SHORTCUTS, f"shortcuts: expected {EXPECTED_SHORTCUTS}, got {len(actions)}")
@@ -164,6 +166,10 @@ def main() -> int:
 
     if not args.parity.is_dir():
         print(f"bad invocation: {args.parity} is not a directory", file=sys.stderr)
+        return 2
+
+    if args.fixture and not args.fixture.is_file():
+        print(f"bad invocation: fixture file {args.fixture} does not exist", file=sys.stderr)
         return 2
 
     check_specs(args.parity)

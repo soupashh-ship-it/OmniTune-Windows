@@ -54,6 +54,17 @@ HRESULT makeAacInputType(const AdtsFrame& frame, bool withConfig, IMFMediaType**
     return hr;
 }
 
+bool ensureThreadComInitialized() {
+    struct ThreadComGuard {
+        HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ~ThreadComGuard() {
+            if (SUCCEEDED(hr)) ::CoUninitialize();
+        }
+    };
+    thread_local ThreadComGuard guard;
+    return SUCCEEDED(guard.hr) || guard.hr == RPC_E_CHANGED_MODE;
+}
+
 class AacMft {
 public:
     ~AacMft() { close(); }
@@ -65,19 +76,12 @@ public:
         }
         _inputRate = firstFrame.sampleRate;
         _inputTime = 0;
-        _ownerThreadId = ::GetCurrentThreadId();
-        const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        _coInitialized = SUCCEEDED(co);
-        if (FAILED(co) && co != RPC_E_CHANGED_MODE) {
+        if (!ensureThreadComInitialized()) {
             error = "CoInitializeEx failed for the live AAC decoder";
             return false;
         }
         const HRESULT mf = ::MFStartup(MF_VERSION, MFSTARTUP_FULL);
         if (FAILED(mf)) {
-            if (_coInitialized) {
-                ::CoUninitialize();
-                _coInitialized = false;
-            }
             error = "MFStartup failed for the live AAC decoder";
             return false;
         }
@@ -144,8 +148,6 @@ public:
         _activate.Reset();
         if (_mfStarted) ::MFShutdown();
         _mfStarted = false;
-        if (_coInitialized && ::GetCurrentThreadId() == _ownerThreadId) ::CoUninitialize();
-        _coInitialized = false;
     }
 
     bool decode(std::span<const uint8_t> frame, uint32_t sampleFrames, std::vector<float>& output,
@@ -323,9 +325,7 @@ private:
     ComPtr<IMFActivate> _activate;
     ComPtr<IMFTransform> _transform;
     ComPtr<IMFSample> _outputSample;
-    bool _coInitialized = false;
     bool _mfStarted = false;
-    DWORD _ownerThreadId = 0;
     bool _floatOutput = false;
     bool _mftAllocatesSamples = false;
     uint32_t _inputRate = 0;

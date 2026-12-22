@@ -95,8 +95,9 @@ void appendDeezerTrack(PlaylistImportResult& result, const Json& track, std::str
     std::string cover = text(album, "cover_xl");
     if (cover.empty()) cover = text(album, "cover_big");
     if (cover.empty()) cover = std::string(fallbackCover);
+    const int64_t durSec = std::clamp<int64_t>(integer(track, "duration"), 0, (std::numeric_limits<int64_t>::max)() / 1000);
     result.tracks.push_back(makeTrack("deezer:" + text(track, "id"), text(track, "title"), artistName, albumName,
-                                      integer(track, "duration") * 1000, {}, std::move(cover)));
+                                      durSec * 1000, {}, std::move(cover)));
 }
 
 bool fetchDeezer(const ot::core::PlaylistLink& link, PlaylistImportResult& result) {
@@ -399,7 +400,10 @@ void appendTidalItems(PlaylistImportResult& result, const Json& relationship,
             if (albumItem != included.end()) album = text(albumItem->second.value("attributes", Json::object()), "title");
         }
         int64_t durationMs = integer(attr, "durationInMillis");
-        if (durationMs <= 0) durationMs = integer(attr, "duration") * 1000;
+        if (durationMs <= 0) {
+            const int64_t durSec = std::clamp<int64_t>(integer(attr, "duration"), 0, (std::numeric_limits<int64_t>::max)() / 1000);
+            durationMs = durSec * 1000;
+        }
         result.tracks.push_back(makeTrack("tidal:" + id, std::move(title), std::move(artist),
                                           album.empty() ? result.name : std::move(album), durationMs,
                                           {}, result.coverUrl));

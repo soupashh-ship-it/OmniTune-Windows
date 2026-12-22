@@ -1779,17 +1779,15 @@ private:
             }
         }
         if (!tooltip) return nullptr;
-        TextBox* found = nullptr;
-        std::function<void(Widget*)> find = [&](Widget* node) {
-            if (!node || found) return;
-            if (auto* box = dynamic_cast<TextBox*>(node); box && box->tooltip() == tooltip) {
-                found = box;
-                return;
+        const auto find = [](auto&& self, Widget* node, const wchar_t* target) -> TextBox* {
+            if (!node) return nullptr;
+            if (auto* box = dynamic_cast<TextBox*>(node); box && box->tooltip() == target) return box;
+            for (const auto& child : node->children()) {
+                if (auto* hit = self(self, child.get(), target)) return hit;
             }
-            for (const auto& child : node->children()) find(child.get());
+            return nullptr;
         };
-        find(routeContainer_);
-        return found;
+        return find(find, routeContainer_, tooltip);
     }
 
     void syncTextBoxFocusFlags() {
@@ -1847,9 +1845,6 @@ private:
             }
         }
         if (state_->route == Route::Artist && artistPage_ && artistPage_->visible()) {
-            artistPage_->layout();
-            artistPage_->page().layout();
-            artistPage_->page().body().layout();
             artistPage_->layout();
             auto& page = artistPage_->page();
             auto& sc = state_->scrolls[scrollIndexFor(ScrollSurface::Artist)];
@@ -2258,20 +2253,26 @@ private:
             auto* moreButton = routeContainer_->add<Button>(ButtonKind::Chip, ot::core::trW(L"More"));
             moreButton->setRect({x + more.left, host.top + 92 + more.top,
                                  x + more.right, host.top + 92 + more.bottom});
-            moreButton->onClick = [this, more, x, host] {
-                if (!state_) return;
+            moreButton->onClick = [weak = weakSelf(), more, x, host] {
+                auto token = weak.lock();
+                if (!token || !*token) return;
+                auto* self = static_cast<ShellRoot*>(*token);
+                if (!self->state_) return;
                 std::vector<MenuItem> items;
                 const auto addSource = [&](std::wstring label, const char* icon, SearchFilterMode mode) {
-                    MenuItem item{std::move(label), icon, L"", [this, mode] {
-                                      if (state_) setSearchFilter(*state_, mode);
+                    MenuItem item{std::move(label), icon, L"", [weak, mode] {
+                                      auto inner = weak.lock();
+                                      if (!inner || !*inner) return;
+                                      auto* live = static_cast<ShellRoot*>(*inner);
+                                      if (live->state_) setSearchFilter(*live->state_, mode);
                                   }};
-                    item.checked = state_->searchFilter == mode;
+                    item.checked = self->state_->searchFilter == mode;
                     items.push_back(std::move(item));
                 };
-                addSource(L"Spotify Profiles", "users", SearchFilterMode::SpotifyUsers);
-                addSource(L"MusicBrainz Catalog", "music-note", SearchFilterMode::MusicBrainz);
-                addSource(L"Find by Lyric Line", "lyrics", SearchFilterMode::Lyrics);
-                Menu::open(window(), {x + more.left, host.top + 92 + more.bottom + 4.0f}, std::move(items));
+                addSource(ot::core::trW(L"Spotify Profiles"), "users", SearchFilterMode::SpotifyUsers);
+                addSource(ot::core::trW(L"MusicBrainz Catalog"), "music-note", SearchFilterMode::MusicBrainz);
+                addSource(ot::core::trW(L"Find by Lyric Line"), "lyrics", SearchFilterMode::Lyrics);
+                Menu::open(self->window(), {x + more.left, host.top + 92 + more.bottom + 4.0f}, std::move(items));
             };
             if (state_->searchSuggestionsOpen && !state_->query.empty() && state_->query.size() <= 3) {
                 const std::size_t recentCount = (std::min<std::size_t>)(3, state_->recentSearches.size());

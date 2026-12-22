@@ -164,9 +164,11 @@ OmniTune $version (Windows x64)
     )
 
     $artifactPaths = @($zipPath, $setupPath)
+    $artifactHashes = [ordered]@{}
     foreach ($artifact in $artifactPaths) {
         $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
         $leaf = Split-Path -Leaf $artifact
+        $artifactHashes[$leaf] = $hash
         [System.IO.File]::WriteAllText(
             "$artifact.sha256",
             "$hash  $leaf`n",
@@ -183,9 +185,8 @@ OmniTune $version (Windows x64)
 
     Write-Output ''
     Write-Output 'Release checksums:'
-    foreach ($artifact in $artifactPaths) {
-        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-        Write-Output ("sha256: {0}  {1}" -f $hash, (Split-Path -Leaf $artifact))
+    foreach ($entry in $artifactHashes.GetEnumerator()) {
+        Write-Output ("sha256: {0}  {1}" -f $entry.Value, $entry.Key)
     }
     $global:LASTEXITCODE = 0
 } finally {

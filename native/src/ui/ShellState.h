@@ -186,6 +186,7 @@ struct ShellState {
     bool requestLibraryPreferencesChange = false;
     bool requestOpenYearReview = false;
     bool requestArtistQueueTopTracks = false;
+    bool requestArtistPlayNextTopTracks = false;
     bool requestLoadProfile = false;
     bool requestOpenTrackInfo = false;
     bool requestSmartListAdd = false;

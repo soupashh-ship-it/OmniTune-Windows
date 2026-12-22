@@ -26,6 +26,10 @@ void SilenceTrimmer::configure(uint32_t sampleRate, uint32_t channels, Params pa
     chunk_ = std::max<size_t>(1, static_cast<size_t>(std::lround(static_cast<double>(sampleRate) * params.chunkMs / 1000.0)));
     keepHead_ = static_cast<size_t>(std::ceil(params.keepHeadMs / params.chunkMs));
     keepTail_ = std::max<size_t>(1, static_cast<size_t>(std::ceil(params.keepTailMs / params.chunkMs)));
+    const size_t preAllocFrames = std::max<size_t>(8192, chunk_ * (keepHead_ + keepTail_ + 8));
+    scratch_.reserve(preAllocFrames * static_cast<size_t>(channels));
+    buf_.reserve(preAllocFrames * 2 * static_cast<size_t>(channels));
+    fpos_.reserve(preAllocFrames * 2);
     clear();
 }
 

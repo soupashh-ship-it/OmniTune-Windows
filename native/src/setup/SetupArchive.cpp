@@ -346,7 +346,8 @@ bool verifyAndUnpackPayload(const std::filesystem::path& setupExe, const Payload
     const bool extracted = extractArchive(zipPath, info.unpackedSize, stagingDirectory, error, progress);
     ec.clear();
     std::filesystem::remove(zipPath, ec);
-    if (ec || std::filesystem::exists(zipPath)) {
+    std::error_code existsEc;
+    if (ec || std::filesystem::exists(zipPath, existsEc) || existsEc) {
         error = "Cannot remove the verified setup ZIP from the staging directory.";
         return false;
     }

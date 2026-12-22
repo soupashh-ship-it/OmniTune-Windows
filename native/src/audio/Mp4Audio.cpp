@@ -174,14 +174,23 @@ private:
     ULONGLONG _position = 0;
 };
 
+bool ensureThreadComInitialized() {
+    struct ThreadComGuard {
+        HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ~ThreadComGuard() {
+            if (SUCCEEDED(hr)) ::CoUninitialize();
+        }
+    };
+    thread_local ThreadComGuard guard;
+    return SUCCEEDED(guard.hr) || guard.hr == RPC_E_CHANGED_MODE;
+}
+
 } // namespace
 
 struct Mp4AudioSource::Impl {
     ComPtr<IMFSourceReader> reader;
     ComPtr<IMFByteStream> byteStream;
     bool mfStarted = false;
-    bool coInitialized = false;
-    DWORD ownerThreadId = 0;
     bool eof = false;
     uint32_t rate = 48000;
     uint32_t channels = 2;
@@ -193,25 +202,17 @@ struct Mp4AudioSource::Impl {
     bool startFoundation(uint32_t outputSampleRate, uint32_t outputChannels) {
         rate = outputSampleRate;
         channels = outputChannels;
-        // MF works inside an apartment; tolerate one already being set up with another model.
-        ownerThreadId = ::GetCurrentThreadId();
-        const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        coInitialized = SUCCEEDED(co);   // S_FALSE also requires a matching CoUninitialize.
-        if (FAILED(co) && co != RPC_E_CHANGED_MODE) {
+        // MF works inside an apartment; use a thread-local RAII guard so cross-thread destruction never leaks COM refs.
+        if (!ensureThreadComInitialized()) {
             error = "CoInitializeEx failed";
             return false;
         }
         const HRESULT mf = ::MFStartup(MF_VERSION, MFSTARTUP_FULL);
         if (FAILED(mf)) {
-            if (coInitialized) {
-                ::CoUninitialize();
-                coInitialized = false;
-            }
             error = "MFStartup failed";
             return false;
         }
         mfStarted = true;
-        (void)co;
 
         return true;
     }
@@ -330,7 +331,6 @@ Mp4AudioSource::~Mp4AudioSource() {
         _impl->reader.Reset();
         _impl->byteStream.Reset();
         if (_impl->mfStarted) ::MFShutdown();
-        if (_impl->coInitialized && ::GetCurrentThreadId() == _impl->ownerThreadId) ::CoUninitialize();
     }
 }
 

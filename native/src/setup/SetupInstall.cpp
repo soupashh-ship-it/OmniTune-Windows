@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,12 @@ struct FileEntry {
     fs::path relative;
     fs::path full;
 };
+
+std::wstring lowerPathKey(const fs::path& p) {
+    std::wstring s = p.wstring();
+    for (wchar_t& ch : s) ch = static_cast<wchar_t>(std::towlower(ch));
+    return s;
+}
 
 fs::path absoluteNormalized(const fs::path& path, std::string& error) {
     std::error_code ec;
@@ -342,6 +349,7 @@ bool readOwnership(const fs::path& root, std::vector<FileEntry>& files, std::str
     if (!input) { error = "Cannot read install ownership manifest."; return false; }
     std::string line;
     std::vector<fs::path> seen;
+    std::unordered_set<std::wstring> seenKeys;
     while (std::getline(input, line)) {
         if (line.size() > 32768 || seen.size() >= 100000 || line.find('\0') != std::string::npos) {
             error = "Invalid install ownership manifest."; return false;
@@ -355,10 +363,9 @@ bool readOwnership(const fs::path& root, std::vector<FileEntry>& files, std::str
             error = "Invalid install ownership encoding."; return false;
         }
         fs::path relative(wide);
+        const std::wstring relKey = lowerPathKey(relative);
         if (!validManifestPath(relative) || !noReparseComponents(root / relative) ||
-            std::any_of(seen.begin(), seen.end(), [&](const fs::path& p) {
-                return _wcsicmp(p.c_str(), relative.c_str()) == 0;
-            })) { error = "Invalid install ownership path."; return false; }
+            !seenKeys.insert(relKey).second) { error = "Invalid install ownership path."; return false; }
         seen.push_back(relative);
         const fs::path full = root / relative;
         ec.clear();
@@ -408,6 +415,9 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
     std::vector<FileEntry> oldFiles;
     if (!collectPayloadFiles(stageRoot, newFiles, error, true) ||
         !readOwnership(installRoot, oldFiles, error)) return false;
+    std::unordered_set<std::wstring> oldKeys;
+    oldKeys.reserve(oldFiles.size() + newFiles.size());
+    for (const auto& old : oldFiles) oldKeys.insert(lowerPathKey(old.relative));
     // Legacy installations have no manifest. Only replace paths present in the
     // verified new payload, leaving all other files untouched.
     for (const auto& entry : newFiles) {
@@ -418,15 +428,15 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
         if (ec || (exists && !fs::is_regular_file(destination, ec))) {
             error = "Invalid install destination."; return false;
         }
-        if (exists && std::none_of(oldFiles.begin(), oldFiles.end(), [&](const FileEntry& old) {
-            return _wcsicmp(old.relative.c_str(), entry.relative.c_str()) == 0;
-        })) {
+        const std::wstring entryKey = lowerPathKey(entry.relative);
+        if (exists && !oldKeys.contains(entryKey)) {
             // Do not overwrite an unrelated file in a manifest-managed installation.
             ec.clear();
             if (fs::exists(installRoot / kManifest, ec) && !ec) {
                 error = "An unowned file conflicts with the payload.";
                 return false;
             }
+            oldKeys.insert(entryKey);
             oldFiles.push_back({entry.relative, destination});
         }
     }
@@ -527,10 +537,7 @@ bool installStagedFiles(const fs::path& stagingDirectory, const fs::path& instal
 
     for (std::size_t i = 0; i < payloadCount; ++i) {
         const auto& entry = newFiles[i];
-        const bool existed = std::any_of(oldFiles.begin(), oldFiles.end(), [&](const FileEntry& old) {
-            return _wcsicmp(old.relative.c_str(), entry.relative.c_str()) == 0;
-        });
-        if (existed) ++result.replacedFiles;
+        if (oldKeys.contains(lowerPathKey(entry.relative))) ++result.replacedFiles;
         else ++result.copiedFiles;
     }
     result.removedStaleFiles = oldFiles.size() - result.replacedFiles - (hadManifest ? 1 : 0);

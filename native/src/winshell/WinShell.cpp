@@ -24,6 +24,9 @@
 #include <cstring>
 #include <cwctype>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -41,6 +44,31 @@ constexpr int kTaskIconSizes[] = {16, 20, 24, 32, 48};
 
 std::atomic<int> g_jumpListLight{-1};
 std::atomic<bool> g_shuttingDown{false};
+struct ShellTask {
+    std::shared_ptr<std::atomic<bool>> done;
+    std::thread thread;
+};
+std::mutex g_shellWorkersMu;
+std::vector<ShellTask> g_shellWorkers;
+
+void spawnShellWorker(std::function<void()> fn) {
+    std::lock_guard<std::mutex> lock(g_shellWorkersMu);
+    if (g_shuttingDown.load(std::memory_order_acquire)) return;
+    for (auto it = g_shellWorkers.begin(); it != g_shellWorkers.end();) {
+        if (it->done && it->done->load(std::memory_order_acquire)) {
+            if (it->thread.joinable()) it->thread.join();
+            it = g_shellWorkers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (g_shellWorkers.size() >= 4) return;
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    g_shellWorkers.push_back(ShellTask{done, std::thread([done, fn = std::move(fn)] {
+        try { fn(); } catch (...) {}
+        done->store(true, std::memory_order_release);
+    })});
+}
 
 struct ComScope {
     HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -750,11 +778,11 @@ bool buildJumpList(const std::filesystem::path& exe, bool lightTheme, const std:
 void refreshJumpList() {
     if (!registrationAllowed() || g_shuttingDown.load(std::memory_order_acquire)) return;
     const int light = systemUsesLightTheme() ? 1 : 0;
-    if (g_jumpListLight.exchange(light) == light) return;
-    std::thread([exe = currentExe(), light = (light != 0)] {
+    if (g_jumpListLight.load(std::memory_order_acquire) == light) return;
+    spawnShellWorker([exe = currentExe(), light = (light != 0)] {
         if (g_shuttingDown.load(std::memory_order_acquire)) return;
         buildJumpList(exe, light);
-    }).detach();
+    });
 }
 
 Progress progressFor(const ProgressInput& in) {
@@ -922,18 +950,25 @@ bool ThumbBar::renderIcons(UINT dpi) {
 void initWinShell() {
     if (!registrationAllowed() || g_shuttingDown.load(std::memory_order_acquire)) return;
     const bool light = systemUsesLightTheme();
-    g_jumpListLight = light ? 1 : 0;
-    std::thread([exe = currentExe(), light] {
+    spawnShellWorker([exe = currentExe(), light] {
         if (g_shuttingDown.load(std::memory_order_acquire)) return;
         ComScope com;
         registerIdentity(exe);
         if (g_shuttingDown.load(std::memory_order_acquire)) return;
         buildJumpList(exe, light);
-    }).detach();
+    });
 }
 
 void shutdownWinShell() {
     g_shuttingDown.store(true, std::memory_order_release);
+    std::vector<ShellTask> toJoin;
+    {
+        std::lock_guard<std::mutex> lock(g_shellWorkersMu);
+        toJoin.swap(g_shellWorkers);
+    }
+    for (auto& task : toJoin) {
+        if (task.thread.joinable()) task.thread.join();
+    }
 }
 
 } // namespace ot::winshell

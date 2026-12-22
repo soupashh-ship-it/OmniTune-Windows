@@ -47,8 +47,8 @@ if ($signingPem) {
 
 $changelogPath = Join-Path $root 'CHANGELOG.md'
 $patchBody = ''
-if (Test-Path $changelogPath) {
-    $raw = Get-Content $changelogPath -Raw -Encoding UTF8
+if (Test-Path -LiteralPath $changelogPath) {
+    $raw = Get-Content -LiteralPath $changelogPath -Raw -Encoding UTF8
     $escaped = [regex]::Escape($Version)
     $pattern = "(?ms)^##\s+\[?$escaped\]?[^\r\n]*\r?\n(.*?)(?=^##\s+|\z)"
     if ($raw -match $pattern) {
@@ -85,9 +85,10 @@ $checksumLines = @()
 $signatureLines = @()
 try {
     foreach ($f in @($setupPath, $zipPath)) {
-        if (Test-Path $f) {
-            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
-            $leaf = Split-Path $f -Leaf
+        $sigPath = "$f.sig"
+        if (Test-Path -LiteralPath $f) {
+            $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $leaf = Split-Path -Path $f -Leaf
             $checksumLines += "sha256: $h  $leaf"
             if ($ecdsa) {
                 $digestBytes = New-Object byte[] ($h.Length / 2)
@@ -96,9 +97,10 @@ try {
                 }
                 $sigBytes = $ecdsa.SignHash($digestBytes, [System.Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
                 $sigHex = ([System.BitConverter]::ToString($sigBytes) -replace '-', '').ToLowerInvariant()
-                $sigPath = "$f.sig"
                 [System.IO.File]::WriteAllText($sigPath, "$sigHex`n", (New-Object System.Text.UTF8Encoding($false)))
                 $signatureLines += "sig: $sigHex  $leaf"
+            } elseif (Test-Path -LiteralPath $sigPath) {
+                Remove-Item -LiteralPath $sigPath -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -139,6 +141,10 @@ if ($checksumLines.Count -gt 0) {
     [void]$sb.AppendLine('```')
 }
 
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutPath) | Out-Null
-[System.IO.File]::WriteAllText($OutPath, $sb.ToString().TrimEnd() + "`n", (New-Object System.Text.UTF8Encoding($false)))
+$outParent = Split-Path -Parent $OutPath
+if (-not [string]::IsNullOrWhiteSpace($outParent)) {
+    New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+}
+$resolvedOut = if ([System.IO.Path]::IsPathRooted($OutPath)) { $OutPath } else { Join-Path (Get-Location).Path $OutPath }
+[System.IO.File]::WriteAllText($resolvedOut, $sb.ToString().TrimEnd() + "`n", (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "Generated release notes: $OutPath"

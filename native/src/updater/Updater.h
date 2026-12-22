@@ -109,7 +109,7 @@ bool verifyProductExecutable(const std::filesystem::path& executable, const std:
                              std::string& error);
 bool verifyProductExecutable(const std::filesystem::path& executable, const std::string& expectedVersion,
                              std::string_view signatureHexOrB64, std::string_view pinnedPublicKeyHex,
-                             std::string& error);
+                             std::string& error, bool skipPinnedSignatureCheck = false);
 
 bool launchSetup(const std::filesystem::path& setupExe, const std::filesystem::path& installDirectory,
                  std::string& error);

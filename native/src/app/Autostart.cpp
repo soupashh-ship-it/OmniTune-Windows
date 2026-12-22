@@ -17,9 +17,13 @@ constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Ru
 constexpr wchar_t kApprovedKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
 std::wstring env(const wchar_t* name) {
-    wchar_t buf[1024];
-    const DWORD n = ::GetEnvironmentVariableW(name, buf, 1024);
-    return n > 0 && n < 1024 ? std::wstring(buf, n) : std::wstring();
+    const DWORD needed = ::GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0) return {};
+    std::wstring out(needed, L'\0');
+    const DWORD n = ::GetEnvironmentVariableW(name, out.data(), needed);
+    if (n == 0 || n >= needed) return {};
+    out.resize(n);
+    return out;
 }
 
 // OMNITUNE_RUN_KEY: a relative key with at least one separator and no empty segment (never the hive root).

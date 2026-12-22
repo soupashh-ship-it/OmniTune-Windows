@@ -10089,14 +10089,18 @@ int runApp(const LaunchOptions& options) {
             handled = true;
         }
         const bool shuffleArtist = state.requestArtistShuffle;
+        const bool playNextArtist = state.requestArtistPlayNextTopTracks;
+        if (playNextArtist) state.requestArtistPlayNextTopTracks = false;
         if (shuffleArtist) { state.requestArtistShuffle = false; state.requestArtistQueueTopTracks = true; }
-        if (state.requestArtistQueueTopTracks) {
+        if (state.requestArtistQueueTopTracks || playNextArtist) {
             state.requestArtistQueueTopTracks = false;
             const int firstAddedOrder = static_cast<int>(queueStore.activeQueue().order.size());
             int added = 0;
             std::vector<size_t> order(state.artistTopTracks.size());
             std::iota(order.begin(), order.end(), size_t{0});
             if (shuffleArtist) { std::mt19937 random(std::random_device{}()); std::shuffle(order.begin(), order.end(), random); }
+            const bool usePlayNext = playNextArtist && !shuffleArtist && queueStore.activeQueue().currentOrderIndex >= 0;
+            if (usePlayNext) std::reverse(order.begin(), order.end());
             for (size_t index : order) {
                 const auto& track = state.artistTopTracks[index];
                 if (track.videoId.empty()) continue;
@@ -10107,17 +10111,20 @@ int runApp(const LaunchOptions& options) {
                 item.artist = ot::core::toUtf8(state.artistName);
                 item.album = ot::core::toUtf8(track.album);
                 item.durationMs = static_cast<int>(track.durationMs);
-                queueStore.enqueue(std::move(item));
+                if (usePlayNext) queueStore.playNext(std::move(item));
+                else queueStore.enqueue(std::move(item));
                 ++added;
             }
             if (added > 0) {
                 queueStore.save(appPaths.queues);
                 syncQueueUi(state, queueStore);
                 state.queueDrawerOpen = true;
-                if ((shuffleArtist || !state.playbackActive) && firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
+                if ((shuffleArtist || !state.playbackActive) && !usePlayNext &&
+                    firstAddedOrder < static_cast<int>(queueStore.activeQueue().order.size()))
                     playQueueOrderSlot(firstAddedOrder, true);
                 ot::ui::pushToast(state, ot::ui::ToastKind::Success,
-                                  L"Queued " + std::to_wstring(added) + L" top tracks.", ot::core::nowUnixMs());
+                                  (usePlayNext ? L"Playing next: " : L"Queued ") + std::to_wstring(added) + L" top tracks.",
+                                  ot::core::nowUnixMs());
             } else {
                 ot::ui::pushToast(state, ot::ui::ToastKind::Info, ot::core::trW(L"No playable top tracks were returned."),
                                   ot::core::nowUnixMs());
@@ -14071,13 +14078,18 @@ int wmain(int argc, wchar_t** argv) {
             return 87;
         }
     }
-    ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct ComScope {
+        bool initialized = false;
+        ComScope() { initialized = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED)); }
+        ~ComScope() {
+            if (initialized) ::CoUninitialize();
+        }
+    } comScope;
 
     LaunchOptions launch;
     bool launchRequested = false;
     int immediateExitCode = 0;
     if (!parseLaunchOptions(argc, argv, launch, launchRequested, immediateExitCode)) {
-        ::CoUninitialize();
         return immediateExitCode;
     }
 
@@ -14102,21 +14114,16 @@ int wmain(int argc, wchar_t** argv) {
         if (HWND existing = ot::core::SingleInstance::findExistingWindow(L"OmniTune.MainWindow", propKey)) {
             ot::core::SingleInstance::forwardCommand(existing, cmd);
             ::SetForegroundWindow(existing);
-            ::CoUninitialize();
             return 0;
         }
     }
 
     if (launchRequested) {
         ot::core::CrashHandler::install();
-        const int code = runApp(launch);
-        ::CoUninitialize();
-        return code;
+        return runApp(launch);
     }
 
     // No arguments: open the app window.
     ot::core::CrashHandler::install();
-    const int code = runApp(LaunchOptions{});
-    ::CoUninitialize();
-    return code;
+    return runApp(LaunchOptions{});
 }

@@ -155,6 +155,7 @@ bool chooseAnalyticsFiles(HWND owner, bool listenBrainz, std::vector<fs::path>& 
     HRESULT dialogResult = E_FAIL;
     std::vector<fs::path> selectedPaths;
     HANDLE doneEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!doneEvent) return false;
     const HWND safeOwner = (owner && ::IsWindow(owner)) ? owner : nullptr;
     std::thread dialogThread([&] {
         try {
@@ -212,10 +213,13 @@ bool chooseAnalyticsFiles(HWND owner, bool listenBrainz, std::vector<fs::path>& 
     });
     if (doneEvent) {
         for (;;) {
-            const DWORD wr = ::MsgWaitForMultipleObjects(1, &doneEvent, FALSE, INFINITE, QS_SENDMESSAGE);
+            const DWORD wr = ::MsgWaitForMultipleObjects(1, &doneEvent, FALSE, INFINITE, QS_SENDMESSAGE | QS_PAINT);
             if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
             MSG msg{};
             ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            while (::PeekMessageW(&msg, nullptr, WM_PAINT, WM_PAINT, PM_REMOVE)) {
+                ::DispatchMessageW(&msg);
+            }
         }
         ::CloseHandle(doneEvent);
     }
@@ -256,6 +260,7 @@ bool chooseFolder(HWND owner, fs::path& directory, std::wstring_view title) {
     HRESULT dialogResult = E_FAIL;
     std::wstring selectedPath;
     HANDLE doneEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!doneEvent) return false;
     std::thread dialogThread([&] {
         try {
             const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -291,15 +296,16 @@ bool chooseFolder(HWND owner, fs::path& directory, std::wstring_view title) {
         }
         if (doneEvent) ::SetEvent(doneEvent);
     });
-    if (doneEvent) {
-        for (;;) {
-            const DWORD wr = ::MsgWaitForMultipleObjects(1, &doneEvent, FALSE, INFINITE, QS_SENDMESSAGE);
-            if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
-            MSG msg{};
-            ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    for (;;) {
+        const DWORD wr = ::MsgWaitForMultipleObjects(1, &doneEvent, FALSE, INFINITE, QS_SENDMESSAGE | QS_PAINT);
+        if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
+        MSG msg{};
+        ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        while (::PeekMessageW(&msg, nullptr, WM_PAINT, WM_PAINT, PM_REMOVE)) {
+            ::DispatchMessageW(&msg);
         }
-        ::CloseHandle(doneEvent);
     }
+    ::CloseHandle(doneEvent);
     if (dialogThread.joinable()) dialogThread.join();
     if (FAILED(dialogResult) || selectedPath.empty()) return false;
     directory = selectedPath;

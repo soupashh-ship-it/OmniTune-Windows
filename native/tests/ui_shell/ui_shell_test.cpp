@@ -1597,7 +1597,7 @@ void testArtistPageNavigationAndQueueAction() {
     artist.artistName = L"Artist";
     artist.artistTopTracks.push_back({"yt:video", "video", L"Track", L"Album", 180'000});
     EXPECT(activateMenuChoice(artist, L"More", 0));
-    EXPECT(artist.requestArtistQueueTopTracks);
+    EXPECT(artist.requestArtistPlayNextTopTracks);
     EXPECT(clickPageButton(artist, L"Back"));
     EXPECT(artist.route == ot::ui::Route::Library);
 
@@ -1710,8 +1710,8 @@ void testRetainedArtistAndTrackInfoPages() {
     EXPECT(artistHeader && artistHeader->header().coverSlot().width() == 104.f);
     EXPECT(artistHeader && artistHeader->page().maxScroll() > 0.0f);
     EXPECT(activateMenuChoice(artist, L"More", 0));
-    EXPECT(artist.requestArtistQueueTopTracks);
-    artist.requestArtistQueueTopTracks = false;
+    EXPECT(artist.requestArtistPlayNextTopTracks);
+    artist.requestArtistPlayNextTopTracks = false;
     EXPECT(clickTrackTableRow(artist, 0));
     EXPECT(artist.requestPlayTrack.active);
     EXPECT_EQ(artist.requestPlayTrack.videoId, std::string("video-0"));
