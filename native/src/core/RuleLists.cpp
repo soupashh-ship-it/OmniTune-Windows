@@ -1,5 +1,6 @@
 #include "core/RuleLists.h"
 
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 
 #include <nlohmann/json.hpp>
@@ -141,29 +142,34 @@ json toJson(const SmartRuleList& l) {
 SmartRule readRule(const json& j) {
     SmartRule r;
     if (!j.is_object()) return r;
-    r.field = j.value("field", r.field);
-    r.op = j.value("operator", j.value("op", r.op));
-    r.value1 = j.value("value1", j.value("value", r.value1));
-    r.value2 = j.value("value2", std::string{});
+    r.field = jsonStr(j, "field", r.field);
+    r.op = jsonStr(j, "operator", jsonStr(j, "op", r.op));
+    r.value1 = jsonStr(j, "value1", jsonStr(j, "value", r.value1));
+    r.value2 = jsonStr(j, "value2");
     return r;
 }
 
 SmartRuleList readList(const json& j) {
     SmartRuleList l;
-    l.id = j.value("id", std::string{});
-    l.name = j.value("name", l.name);
-    l.matchAll = j.contains("matchAny") ? !j.value("matchAny", false) : j.value("matchAll", true);
-    l.limit = std::clamp(j.value("limit", l.limit), 0, 10000);
-    l.limitKind = j.value("limitKind", l.limitKind);
-    l.sortBy = j.value("sortBy", l.sortBy);
-    l.descending = j.value("descending", true);
-    l.sources = j.value("sources", l.sources);
-    l.lastCount = j.value("lastCount", 0);
-    l.lastMs = j.value("lastMs", int64_t{0});
+    l.id = jsonStr(j, "id");
+    l.name = jsonStr(j, "name", l.name);
+    l.matchAll = j.contains("matchAny") ? !jsonBool(j, "matchAny", false) : jsonBool(j, "matchAll", true);
+    l.limit = std::clamp(jsonInt(j, "limit", l.limit), 0, 10000);
+    l.limitKind = jsonStr(j, "limitKind", l.limitKind);
+    l.sortBy = jsonStr(j, "sortBy", l.sortBy);
+    l.descending = jsonBool(j, "descending", true);
+    if (const auto src = j.find("sources"); src != j.end() && src->is_array()) {
+        l.sources.clear();
+        for (const auto& s : *src) {
+            if (s.is_string()) l.sources.push_back(s.get<std::string>());
+        }
+    }
+    l.lastCount = jsonInt(j, "lastCount", 0);
+    l.lastMs = jsonInt64(j, "lastMs", 0);
     if (j.contains("rules") && j["rules"].is_array()) for (const auto& r : j["rules"]) l.rules.push_back(readRule(r));
     if (j.contains("groups") && j["groups"].is_array()) for (const auto& source : j["groups"]) {
         if (!source.is_object()) continue;
-        SmartRuleGroup g; g.matchAny = source.value("matchAny", false);
+        SmartRuleGroup g; g.matchAny = jsonBool(source, "matchAny", false);
         if (source.contains("rules") && source["rules"].is_array())
             for (const auto& r : source["rules"]) g.rules.push_back(readRule(r));
         l.groups.push_back(std::move(g));

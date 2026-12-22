@@ -1,5 +1,6 @@
 #include "core/YtmSync.h"
 
+#include "core/JsonSafe.h"
 #include "core/PrivateSession.h"
 #include "core/Util.h"
 
@@ -177,11 +178,11 @@ bool parseYtmLibrarySyncPayload(std::string_view jsonBody,
     auto parseTrack = [](const Json& j) -> std::optional<YtmSyncTrack> {
         if (!j.is_object()) return std::nullopt;
         YtmSyncTrack t;
-        t.videoId = j.value("videoId", std::string{});
-        t.title = j.value("title", std::string{});
-        t.artist = j.value("artist", std::string{});
-        t.album = j.value("album", std::string{});
-        t.durationMs = j.value("durationMs", int64_t{0});
+        t.videoId = jsonStr(j, "videoId");
+        t.title = jsonStr(j, "title");
+        t.artist = jsonStr(j, "artist");
+        t.album = jsonStr(j, "album");
+        t.durationMs = jsonInt64(j, "durationMs", 0);
         if (t.videoId.empty() || t.title.empty()) return std::nullopt;
         return t;
     };
@@ -195,9 +196,9 @@ bool parseYtmLibrarySyncPayload(std::string_view jsonBody,
         for (const auto& pl : root["playlists"]) {
             if (!pl.is_object()) continue;
             YtmSyncPlaylist p;
-            p.playlistId = pl.value("playlistId", std::string{});
-            p.title = pl.value("title", std::string{});
-            p.selected = pl.value("selected", true);
+            p.playlistId = jsonStr(pl, "playlistId");
+            p.title = jsonStr(pl, "title");
+            p.selected = jsonBool(pl, "selected", true);
             if (p.playlistId.empty() || p.title.empty()) continue;
             if (pl.contains("tracks") && pl["tracks"].is_array()) {
                 for (const auto& tr : pl["tracks"]) {
@@ -258,14 +259,21 @@ void collectYtmTracks(const Json& node, std::vector<YtmSyncTrack>& out, std::uno
             const Json& r = *it;
             std::string vid;
             if (r.contains("playlistItemData") && r["playlistItemData"].is_object()) {
-                vid = r["playlistItemData"].value("videoId", std::string{});
+                vid = jsonStr(r["playlistItemData"], "videoId");
             }
             if (vid.empty() && r.contains("overlay") && r["overlay"].is_object()) {
                 const auto& ov = r["overlay"];
-                if (ov.contains("musicItemThumbnailOverlayRenderer")) {
-                    const auto& play = ov["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"];
-                    if (play.is_object()) {
-                        vid = play["playNavigationEndpoint"]["watchEndpoint"].value("videoId", std::string{});
+                if (ov.contains("musicItemThumbnailOverlayRenderer") && ov["musicItemThumbnailOverlayRenderer"].is_object()) {
+                    const auto& mir = ov["musicItemThumbnailOverlayRenderer"];
+                    if (mir.contains("content") && mir["content"].is_object() &&
+                        mir["content"].contains("musicPlayButtonRenderer") &&
+                        mir["content"]["musicPlayButtonRenderer"].is_object()) {
+                        const auto& play = mir["content"]["musicPlayButtonRenderer"];
+                        if (play.contains("playNavigationEndpoint") && play["playNavigationEndpoint"].is_object() &&
+                            play["playNavigationEndpoint"].contains("watchEndpoint") &&
+                            play["playNavigationEndpoint"]["watchEndpoint"].is_object()) {
+                            vid = jsonStr(play["playNavigationEndpoint"]["watchEndpoint"], "videoId");
+                        }
                     }
                 }
             }
@@ -274,15 +282,21 @@ void collectYtmTracks(const Json& node, std::vector<YtmSyncTrack>& out, std::uno
                 t.videoId = vid;
                 if (r.contains("flexColumns") && r["flexColumns"].is_array()) {
                     const auto& fc = r["flexColumns"];
-                    if (fc.size() >= 1 && fc[0].contains("musicResponsiveListItemFlexColumnRenderer")) {
+                    if (fc.size() >= 1 && fc[0].is_object() &&
+                        fc[0].contains("musicResponsiveListItemFlexColumnRenderer") &&
+                        fc[0]["musicResponsiveListItemFlexColumnRenderer"].is_object() &&
+                        fc[0]["musicResponsiveListItemFlexColumnRenderer"].contains("text")) {
                         t.title = firstRunText(fc[0]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
                     }
-                    if (fc.size() >= 2 && fc[1].contains("musicResponsiveListItemFlexColumnRenderer")) {
+                    if (fc.size() >= 2 && fc[1].is_object() &&
+                        fc[1].contains("musicResponsiveListItemFlexColumnRenderer") &&
+                        fc[1]["musicResponsiveListItemFlexColumnRenderer"].is_object() &&
+                        fc[1]["musicResponsiveListItemFlexColumnRenderer"].contains("text")) {
                         const auto& sub = fc[1]["musicResponsiveListItemFlexColumnRenderer"]["text"];
                         if (sub.is_object() && sub.contains("runs") && sub["runs"].is_array() && !sub["runs"].empty()) {
-                            t.artist = trimAscii(sub["runs"][0].value("text", std::string{}));
+                            t.artist = trimAscii(jsonStr(sub["runs"][0], "text"));
                             if (sub["runs"].size() >= 3) {
-                                const std::string third = trimAscii(sub["runs"][2].value("text", std::string{}));
+                                const std::string third = trimAscii(jsonStr(sub["runs"][2], "text"));
                                 const int64_t maybeDur = parseDurationTextMs(third);
                                 if (maybeDur > 0) t.durationMs = maybeDur;
                                 else t.album = third;
@@ -316,13 +330,13 @@ void collectYtmPlaylists(const Json& node, std::vector<YtmSyncPlaylist>& out, st
             if (r.contains("navigationEndpoint") && r["navigationEndpoint"].is_object()) {
                 const auto& ne = r["navigationEndpoint"];
                 if (ne.contains("browseEndpoint") && ne["browseEndpoint"].is_object()) {
-                    bid = ne["browseEndpoint"].value("browseId", std::string{});
+                    bid = jsonStr(ne["browseEndpoint"], "browseId");
                 }
             }
             if (bid.rfind("VL", 0) == 0 && bid != "VLLM" && bid != "VLSE" && seen.insert(bid).second) {
                 YtmSyncPlaylist p;
                 p.playlistId = bid;
-                p.title = firstRunText(r.value("title", Json::object()));
+                if (const auto tit = r.find("title"); tit != r.end()) p.title = firstRunText(*tit);
                 p.selected = true;
                 if (!p.title.empty()) out.push_back(std::move(p));
             }

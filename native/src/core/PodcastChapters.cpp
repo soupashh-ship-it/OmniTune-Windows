@@ -1,4 +1,5 @@
 #include "core/PodcastChapters.h"
+#include "core/JsonSafe.h"
 
 #include <algorithm>
 #include <charconv>
@@ -507,11 +508,11 @@ void PodcastShowPrefsStore::ensureLoadedLocked() {
         if (!it.value().is_object()) continue;
         PodcastShowSpeechOverride p;
         p.hasOverride = true;
-        p.silenceTrim = it.value().value("silenceTrim", false);
-        p.voiceBoost = it.value().value("voiceBoost", false);
-        p.speed = (std::clamp)(it.value().value("speed", 1.0f), 0.5f, 3.0f);
-        p.skipBackSec = (std::clamp)(it.value().value("skipBackSec", 15), 5, 60);
-        p.skipForwardSec = (std::clamp)(it.value().value("skipForwardSec", 30), 5, 90);
+        p.silenceTrim = jsonBool(it.value(), "silenceTrim", false);
+        p.voiceBoost = jsonBool(it.value(), "voiceBoost", false);
+        p.speed = (std::clamp)(jsonFloat(it.value(), "speed", 1.0f), 0.5f, 3.0f);
+        p.skipBackSec = (std::clamp)(jsonInt(it.value(), "skipBackSec", 15), 5, 60);
+        p.skipForwardSec = (std::clamp)(jsonInt(it.value(), "skipForwardSec", 30), 5, 90);
         _prefs[it.key()] = p;
     }
 }

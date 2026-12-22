@@ -231,6 +231,26 @@ void testOggDecode() {
     EXPECT(pcm.size() >= 20000);
     EXPECT(rmsOf(pcm) > 0.3 && rmsOf(pcm) < 0.4);
     engine.close();
+
+    // Batch G1 (P1-38): Unicode Windows path decodes identically via _wfopen callbacks.
+    const fs::path uniDir = fs::temp_directory_path() /
+                            (L"omnitune_ogg_uni_" + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(uniDir, ec);
+    fs::create_directories(uniDir, ec);
+    const fs::path uniFile = uniDir / L"\u015fark\u0131_\u65e5\u672c\u8a9e.ogg";
+    fs::copy_file(file, uniFile, fs::copy_options::overwrite_existing, ec);
+    EXPECT(!ec);
+    EXPECT(ot::audio::looksLikeOgg(uniFile));
+    const auto uniDecoded = ot::audio::decodeOggFile(uniFile, 2048);
+    EXPECT(uniDecoded.ok);
+    EXPECT_EQ(uniDecoded.sampleRate, static_cast<uint32_t>(48000));
+    EXPECT_EQ(uniDecoded.channels, static_cast<uint32_t>(2));
+    ot::audio::AudioEngine uniEngine;
+    std::string uniErr;
+    EXPECT(uniEngine.open(uniFile, &uniErr));
+    uniEngine.close();
+    fs::remove_all(uniDir, ec);
 }
 
 void testLiveOggOpusEngineInput() {

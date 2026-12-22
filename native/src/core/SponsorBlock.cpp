@@ -1,6 +1,7 @@
 #include "core/SponsorBlock.h"
 
 #include "core/Http.h"
+#include "core/JsonSafe.h"
 #include "core/Log.h"
 #include "core/Util.h"
 
@@ -72,7 +73,7 @@ void appendSegmentJson(const nlohmann::json& arr, int64_t defaultDurationMs, std
     for (const auto& item : arr) {
         if (out.size() >= kMaxSegmentsPerVideo) break;
         if (!item.is_object()) continue;
-        const std::string action = item.value("actionType", "skip");
+        const std::string action = jsonStr(item, "actionType", "skip");
         if (action != "skip") continue;
         const auto segIt = item.find("segment");
         if (segIt == item.end() || !segIt->is_array() || segIt->size() < 2) continue;
@@ -89,7 +90,7 @@ void appendSegmentJson(const nlohmann::json& arr, int64_t defaultDurationMs, std
         SponsorBlock::Segment s;
         s.startMs = static_cast<int64_t>(std::llround(startSec * 1000.0));
         s.endMs = static_cast<int64_t>(std::llround(endSec * 1000.0));
-        s.category = item.value("category", "sponsor");
+        s.category = jsonStr(item, "category", "sponsor");
         s.videoDurationMs = vidDurMs;
         out.push_back(std::move(s));
     }
@@ -97,10 +98,17 @@ void appendSegmentJson(const nlohmann::json& arr, int64_t defaultDurationMs, std
 
 } // namespace
 
-SponsorBlock::SponsorBlock() : _categories(defaultCategories()) {}
+SponsorBlock::SponsorBlock()
+    : _categories(defaultCategories()), _workerState(std::make_shared<WorkerState>()) {}
 
 SponsorBlock::~SponsorBlock() {
-    _generation.fetch_add(1, std::memory_order_acq_rel);
+    _workerState->generation.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard lock(_workerState->queueMutex);
+        _workerState->stopping = true;
+        _workerState->nextJob.reset();
+    }
+    _workerState->cv.notify_all();
     if (_worker.joinable()) _worker.join();
 }
 
@@ -289,7 +297,7 @@ void SponsorBlock::setCategories(std::vector<std::string> categories) {
 
 void SponsorBlock::setVideo(const std::string& videoId, int64_t videoDurationMs) {
     if (videoId == _videoId && (videoDurationMs <= 0 || videoDurationMs == _videoDurationMs)) return;
-    _generation.fetch_add(1, std::memory_order_acq_rel);
+    _workerState->generation.fetch_add(1, std::memory_order_acq_rel);
     _videoId = videoId;
     _videoDurationMs = videoDurationMs;
     _requestKey.clear();
@@ -337,6 +345,40 @@ void SponsorBlock::storeCache(std::string key, std::vector<Segment> raw) {
     _cache.push_back({std::move(key), std::move(raw)});
 }
 
+void SponsorBlock::ensureWorkerStarted() {
+    if (_worker.joinable()) return;
+    auto st = _workerState;
+    _worker = std::thread([st] {
+        for (;;) {
+            FetchJob job;
+            {
+                std::unique_lock lock(st->queueMutex);
+                st->cv.wait(lock, [&] { return st->stopping || st->nextJob.has_value(); });
+                if (st->stopping) return;
+                job = std::move(*st->nextJob);
+                st->nextJob.reset();
+            }
+            if (job.generation != st->generation.load(std::memory_order_acquire)) continue;
+            const std::string url = buildHashPrefixUrl(job.videoId, job.categories);
+            bool ok = false;
+            std::vector<Segment> raw;
+            if (!url.empty() && isAllowedEndpointUrl(url)) {
+                const HttpResponse resp = HttpClient::get().get(url, {{"Accept", "application/json"}});
+                if (resp.status == 404) {
+                    ok = true;
+                } else if (resp.ok()) {
+                    raw = parseResponse(resp.body, job.videoId);
+                    ok = true;
+                }
+            }
+            if (job.generation != st->generation.load(std::memory_order_acquire)) continue;
+            std::lock_guard lock(st->pendingMutex);
+            st->pending = PendingResult{job.generation, std::move(job.cacheKey), std::move(job.videoId), ok,
+                                        std::move(raw)};
+        }
+    });
+}
+
 void SponsorBlock::ensureFetched() {
     if (!_enabled || _videoId.empty()) return;
     const std::string catKey = categoriesKey(_categories);
@@ -351,41 +393,32 @@ void SponsorBlock::ensureFetched() {
         return;
     }
 
-    if (_worker.joinable()) _worker.join();
+    ensureWorkerStarted();
     _requestKey = cacheKey;
     _state = State::Loading;
-    const uint64_t gen = _generation.load(std::memory_order_acquire);
-    const std::string vid = _videoId;
-    const auto cats = _categories;
-    _worker = std::thread([this, gen, cacheKey, vid, cats] {
-        const std::string url = buildHashPrefixUrl(vid, cats);
-        bool ok = false;
-        std::vector<Segment> raw;
-        if (!url.empty() && isAllowedEndpointUrl(url)) {
-            const HttpResponse resp = HttpClient::get().get(url, {{"Accept", "application/json"}});
-            if (resp.status == 404) {
-                ok = true;
-            } else if (resp.ok()) {
-                raw = parseResponse(resp.body, vid);
-                ok = true;
-            }
-        }
-        std::lock_guard lock(_pendingMutex);
-        _pending = PendingResult{gen, cacheKey, vid, ok, std::move(raw)};
-    });
+    FetchJob job;
+    job.generation = _workerState->generation.load(std::memory_order_acquire);
+    job.cacheKey = cacheKey;
+    job.videoId = _videoId;
+    job.categories = _categories;
+    {
+        std::lock_guard lock(_workerState->queueMutex);
+        _workerState->nextJob = std::move(job);
+    }
+    _workerState->cv.notify_one();
 }
 
 void SponsorBlock::poll() {
     std::optional<PendingResult> result;
     {
-        std::lock_guard lock(_pendingMutex);
-        if (_pending) {
-            result = std::move(_pending);
-            _pending.reset();
+        std::lock_guard lock(_workerState->pendingMutex);
+        if (_workerState->pending) {
+            result = std::move(_workerState->pending);
+            _workerState->pending.reset();
         }
     }
     if (!result) return;
-    if (result->generation != _generation.load(std::memory_order_acquire)) return;
+    if (result->generation != _workerState->generation.load(std::memory_order_acquire)) return;
     if (result->ok) {
         storeCache(result->cacheKey, result->raw);
         apply(result->raw);
@@ -435,17 +468,16 @@ std::wstring SponsorBlock::sidecarPathForMedia(std::wstring_view mediaPath) {
 bool SponsorBlock::saveSegmentsSidecar(std::wstring_view mediaPath, const std::vector<Segment>& segments) {
     const std::wstring sidecar = sidecarPathForMedia(mediaPath);
     if (sidecar.empty()) return false;
-    std::string json = "[";
-    for (size_t i = 0; i < segments.size(); ++i) {
-        if (i > 0) json.push_back(',');
-        const auto& s = segments[i];
-        json += "{\"startMs\":" + std::to_string(s.startMs) +
-                ",\"endMs\":" + std::to_string(s.endMs) +
-                ",\"category\":\"" + s.category + "\"" +
-                ",\"videoDurationMs\":" + std::to_string(s.videoDurationMs) + "}";
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& s : segments) {
+        arr.push_back({
+            {"startMs", s.startMs},
+            {"endMs", s.endMs},
+            {"category", s.category},
+            {"videoDurationMs", s.videoDurationMs},
+        });
     }
-    json.push_back(']');
-    return writeFileUtf8(fs::path(sidecar), json, false);
+    return writeFileUtf8(fs::path(sidecar), arr.dump(), false);
 }
 
 std::vector<SponsorBlock::Segment> SponsorBlock::loadSegmentsSidecar(std::wstring_view mediaPath) {
@@ -454,33 +486,17 @@ std::vector<SponsorBlock::Segment> SponsorBlock::loadSegmentsSidecar(std::wstrin
     if (sidecar.empty()) return out;
     const auto text = readFileUtf8(fs::path(sidecar));
     if (!text || text->empty()) return out;
-    const std::string& body = *text;
-    size_t pos = 0;
-    while ((pos = body.find('{', pos)) != std::string::npos) {
-        const size_t end = body.find('}', pos);
-        if (end == std::string::npos) break;
-        const std::string_view obj(body.data() + pos, end - pos + 1);
-        auto extractInt = [&](std::string_view key) -> int64_t {
-            const std::string pat = "\"" + std::string(key) + "\":";
-            const size_t k = obj.find(pat);
-            if (k == std::string_view::npos) return 0;
-            return std::strtoll(obj.data() + k + pat.size(), nullptr, 10);
-        };
-        auto extractStr = [&](std::string_view key) -> std::string {
-            const std::string pat = "\"" + std::string(key) + "\":\"";
-            const size_t k = obj.find(pat);
-            if (k == std::string_view::npos) return {};
-            const size_t s = k + pat.size();
-            const size_t e = obj.find('"', s);
-            return e == std::string_view::npos ? std::string{} : std::string(obj.substr(s, e - s));
-        };
+    const nlohmann::json doc = nlohmann::json::parse(*text, nullptr, false);
+    if (doc.is_discarded() || !doc.is_array()) return out;
+    for (const auto& item : doc) {
+        if (out.size() >= kMaxSegmentsPerVideo) break;
+        if (!item.is_object()) continue;
         Segment seg{};
-        seg.startMs = extractInt("startMs");
-        seg.endMs = extractInt("endMs");
-        seg.category = extractStr("category");
-        seg.videoDurationMs = extractInt("videoDurationMs");
-        if (seg.endMs > seg.startMs) out.push_back(std::move(seg));
-        pos = end + 1;
+        seg.startMs = jsonInt64(item, "startMs", 0);
+        seg.endMs = jsonInt64(item, "endMs", 0);
+        seg.category = jsonStr(item, "category");
+        seg.videoDurationMs = jsonInt64(item, "videoDurationMs", 0);
+        if (seg.startMs >= 0 && seg.endMs > seg.startMs) out.push_back(std::move(seg));
     }
     return out;
 }
@@ -488,7 +504,7 @@ std::vector<SponsorBlock::Segment> SponsorBlock::loadSegmentsSidecar(std::wstrin
 bool SponsorBlock::setVideoOrOffline(const std::string& videoId, std::wstring_view mediaPath, int64_t videoDurationMs) {
     const auto offline = loadSegmentsSidecar(mediaPath);
     if (!offline.empty()) {
-        ++_generation;
+        _workerState->generation.fetch_add(1, std::memory_order_acq_rel);
         _videoId = videoId.empty() ? "offline" : videoId;
         _videoDurationMs = videoDurationMs;
         _requestKey = _videoId + '\n' + categoriesKey(_categories);

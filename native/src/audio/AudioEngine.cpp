@@ -145,6 +145,10 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
         slot->container = Slot::Container::Mp4;
         slot->channels = slot->mp4->channels();
         slot->rate = slot->mp4->sampleRate();
+        if (slot->channels == 0 || slot->channels > 8 || slot->rate == 0) {
+            if (error) *error = "invalid MP4/AAC sample rate or channel count";
+            return nullptr;
+        }
         slot->durationMs = slot->mp4->durationMs();
         slot->ring.configure(kRingFrames, slot->channels);
         slot->pcm.assign(5760 * slot->channels, 0.0f);
@@ -152,18 +156,21 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
     }
 
     if (looksLikeOgg(file)) {
-        // Ogg Opus via opusfile, Ogg Vorbis via vorbisfile: both hand back interleaved float PCM directly.
-        const std::string narrow = file.string();
-        if ((slot->oggOpus = op_open_file(narrow.c_str(), nullptr)) != nullptr) {
+        // Ogg Opus via opusfile, Ogg Vorbis via vorbisfile: Unicode-safe _wfopen callbacks.
+        if ((slot->oggOpus = openOggOpusWide(file)) != nullptr) {
             slot->container = Slot::Container::OggOpus;
             const OpusHead* head = op_head(slot->oggOpus, 0);
-            slot->channels = head ? static_cast<uint32_t>(head->channel_count) : 2;
+            if (!head || head->channel_count <= 0 || head->channel_count > 8) {
+                if (error) *error = "unsupported Ogg Opus channel count";
+                return nullptr;
+            }
+            slot->channels = static_cast<uint32_t>(head->channel_count);
             slot->rate = 48000;
             const opus_int64 total = op_pcm_total(slot->oggOpus, -1);
             slot->durationMs = total > 0 ? static_cast<int64_t>(total) * 1000 / 48000 : -1;
         } else {
             slot->vorbis = new OggVorbis_File{};
-            if (ov_fopen(narrow.c_str(), slot->vorbis) == 0) {
+            if (openOggVorbisWide(file, slot->vorbis) == 0) {
                 slot->container = Slot::Container::OggVorbis;
                 const vorbis_info* info = ov_info(slot->vorbis, -1);
                 if (!info || info->channels <= 0 || info->channels > 8 || info->rate <= 0) {
@@ -194,6 +201,10 @@ std::shared_ptr<AudioEngine::Slot> AudioEngine::openSlot(const std::filesystem::
     slot->container = Slot::Container::Webm;
     slot->channels = slot->reader.track().channels;
     slot->rate = 48000;
+    if (slot->channels == 0 || slot->channels > 8) {
+        if (error) *error = "unsupported WebM channel count";
+        return nullptr;
+    }
     slot->ring.configure(kRingFrames, slot->channels);
 
     int opusError = 0;
@@ -479,6 +490,10 @@ bool AudioEngine::openLiveMediaFoundation(std::shared_ptr<radio::RadioByteStream
     if (!slot->mp4->openRadioStream(stream, error)) return false;
     slot->channels = slot->mp4->channels();
     slot->rate = slot->mp4->sampleRate();
+    if (slot->channels == 0 || slot->channels > 8 || slot->rate == 0) {
+        if (error) *error = "live stream reported invalid sample rate or channel count";
+        return false;
+    }
     slot->durationMs = -1;
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
@@ -524,6 +539,10 @@ bool AudioEngine::openLiveAdtsAac(std::shared_ptr<radio::RadioByteStream> stream
     if (!slot->liveAac->open(stream, error)) return false;
     slot->channels = slot->liveAac->channels();
     slot->rate = slot->liveAac->sampleRate();
+    if (slot->channels == 0 || slot->channels > 8 || slot->rate == 0) {
+        if (error) *error = "live AAC stream reported invalid sample rate or channel count";
+        return false;
+    }
     slot->durationMs = -1;
     slot->ring.configure(kRingFrames, slot->channels);
     slot->pcm.assign(5760 * slot->channels, 0.0f);
@@ -859,6 +878,7 @@ void AudioEngine::configureDsp(uint32_t sampleRate, uint32_t channels) {
 }
 
 bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
+    if (slot.rate == 0 || slot.channels == 0) return false;
     const int64_t targetFrames = std::max<int64_t>(0, ms) * static_cast<int64_t>(slot.rate) / 1000;
     int64_t landed = targetFrames;
 
@@ -913,6 +933,10 @@ bool AudioEngine::restartAt(Slot& slot, int64_t ms) {
 }
 
 bool AudioEngine::decodeOnePacket(Slot& slot) {
+    if (slot.channels == 0 || slot.rate == 0) {
+        slot.eof.store(true);
+        return false;
+    }
     // Deliver what a previous packet could not (ring was full) first.
     if (slot.carryOffset < slot.carry.size()) {
         const size_t remaining = (slot.carry.size() - slot.carryOffset) / slot.channels;
@@ -1223,7 +1247,7 @@ size_t AudioEngine::readSlot(Slot& slot, float* out, size_t frames, bool allowSp
 size_t AudioEngine::read(float* out, size_t frames) {
     const uint32_t sampleRate = _sampleRate.load(std::memory_order_acquire);
     const uint32_t rawChannels = _channels.load(std::memory_order_acquire);
-    if (!out || frames == 0 || rawChannels == 0) return 0;
+    if (!out || frames == 0 || rawChannels == 0 || sampleRate == 0) return 0;
     const size_t channels = rawChannels;
     const size_t rawSamples = frames * channels;
     std::fill(out, out + rawSamples, 0.0f);
@@ -1382,9 +1406,12 @@ size_t AudioEngine::read(float* out, size_t frames) {
     }
     // Engage soft look-ahead limiter when loudness normalization boosts above unity (e.g. Loud -11 / Very loud -7 LUFS).
     if (replayGain > 1.001f && !_muted.load() && mixed > 0) {
-        if (!_loudnessLimiter || _limiterRate != static_cast<int>(sampleRate)) {
-            _loudnessLimiter = std::make_unique<LookAheadLimiter>(static_cast<int>(sampleRate));
+        if (!_loudnessLimiter || _limiterRate != static_cast<int>(sampleRate) ||
+            _limiterChannels != static_cast<int>(rawChannels)) {
+            _loudnessLimiter =
+                std::make_unique<LookAheadLimiter>(static_cast<int>(sampleRate), static_cast<int>(rawChannels));
             _limiterRate = static_cast<int>(sampleRate);
+            _limiterChannels = static_cast<int>(rawChannels);
         }
         _loudnessLimiter->process(std::span<float>(out, mixed * channels));
     }

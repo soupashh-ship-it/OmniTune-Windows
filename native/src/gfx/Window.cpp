@@ -42,6 +42,17 @@ double g_processStartMs = 0.0;
 bool g_sessionLocked = false;
 bool g_displayOff = false;
 HWINEVENTHOOK g_cloakHook = nullptr;
+DWORD g_cloakHookThreadId = 0;
+
+UINT safeDpiForWindow(HWND hwnd) {
+    const UINT dpi = hwnd ? ::GetDpiForWindow(hwnd) : 0;
+    return dpi > 0 ? dpi : 96u;
+}
+
+UINT safeDpiForSystem() {
+    const UINT dpi = ::GetDpiForSystem();
+    return dpi > 0 ? dpi : 96u;
+}
 
 std::vector<Window*>& allWindows() {
     static std::vector<Window*> windows;
@@ -136,9 +147,16 @@ RECT fitToWorkArea(const RECT& r) {
 }
 
 bool frameFunctionHooked() {
-    auto* addr = reinterpret_cast<const uint8_t*>(&::DwmExtendFrameIntoClientArea);
+    HMODULE dwm = ::GetModuleHandleW(L"dwmapi.dll");
+    const auto* addr = dwm ? reinterpret_cast<const uint8_t*>(::GetProcAddress(dwm, "DwmExtendFrameIntoClientArea"))
+                           : nullptr;
     if (!addr) return false;
-    // Detect JMP rel32 (E9) or FF 25 [rip+disp32] inline hooks (e.g. theming mods).
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (::VirtualQuery(addr, &mbi, sizeof mbi) != sizeof mbi || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 || mbi.RegionSize < 2) {
+        return false;
+    }
+    // Detect JMP rel32 (E9), FF 25 [rip+disp32], or MOV RAX imm64 (48 B8) inline hooks on the real export.
     if (addr[0] == 0xE9 || (addr[0] == 0xFF && addr[1] == 0x25)) return true;
     if (addr[0] == 0x48 && addr[1] == 0xB8) return true;
     return false;
@@ -153,13 +171,19 @@ double Window::processStartMs() {
 
 void CALLBACK Window::cloakEventHook(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW || !hwnd) return;
-    for (Window* w : allWindows()) {
-        if (w->_hwnd == hwnd) w->setCloaked(event == EVENT_OBJECT_CLOAKED);
+    const auto snapshot = allWindows();
+    for (Window* w : snapshot) {
+        if (w && w->_hwnd == hwnd) w->setCloaked(event == EVENT_OBJECT_CLOAKED);
     }
 }
 
 Window::~Window() {
     std::erase(allWindows(), this);
+    if (allWindows().empty() && g_cloakHook && g_cloakHookThreadId == ::GetCurrentThreadId()) {
+        ::UnhookWinEvent(g_cloakHook);
+        g_cloakHook = nullptr;
+        g_cloakHookThreadId = 0;
+    }
     if (_displayNotify) {
         ::UnregisterPowerSettingNotification(_displayNotify);
         _displayNotify = nullptr;
@@ -169,9 +193,17 @@ Window::~Window() {
         _sessionNotify = false;
     }
     if (_hwnd) ::KillTimer(_hwnd, kFrameGuardTimerId);
-    // DestroyWindow can synchronously dispatch focus/input messages. Callbacks may
+    // DestroyWindow can synchronously dispatch focus/input/paint/hit-test messages. Callbacks may
     // capture owners whose lifetime ended before this native window was destroyed.
+    _paint = {};
     _input = {};
+    _imeCaret = {};
+    _cursorProvider = {};
+    _wakeHook = {};
+    _systemMenuHandler = {};
+    _settingChangeHook = {};
+    _options.isNonCaptionHit = {};
+    _options.isMaximizeButtonHit = {};
     _renderer.shutdown();
     if (_hwnd) ::DestroyWindow(_hwnd);
 }
@@ -202,7 +234,7 @@ bool Window::create(std::wstring title, int width, int height, WindowOptions opt
     DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP;
     if (options.alwaysOnTop) exStyle |= WS_EX_TOPMOST;
 
-    const UINT sysDpi = ::GetDpiForSystem();
+    const UINT sysDpi = safeDpiForSystem();
     int w = options.scaleInitialSizeForDpi ? ::MulDiv(width, static_cast<int>(sysDpi), 96) : width;
     int h = options.scaleInitialSizeForDpi ? ::MulDiv(height, static_cast<int>(sysDpi), 96) : height;
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
@@ -230,7 +262,7 @@ bool Window::create(std::wstring title, int width, int height, WindowOptions opt
     if (!_hwnd) return false;
 
     if (options.centerAndFitToWorkArea) {
-        const UINT wDpi = ::GetDpiForWindow(_hwnd);
+        const UINT wDpi = safeDpiForWindow(_hwnd);
         if (wDpi != sysDpi && options.scaleInitialSizeForDpi) {
             w = ::MulDiv(width, static_cast<int>(wDpi), 96);
             h = ::MulDiv(height, static_cast<int>(wDpi), 96);
@@ -251,11 +283,12 @@ bool Window::create(std::wstring title, int width, int height, WindowOptions opt
     if (!g_cloakHook) {
         g_cloakHook = ::SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
                                         &Window::cloakEventHook, 0, 0, WINEVENT_OUTOFCONTEXT);
+        if (g_cloakHook) g_cloakHookThreadId = ::GetCurrentThreadId();
     }
 
     RECT client{};
     ::GetClientRect(_hwnd, &client);
-    const float dpiScale = static_cast<float>(::GetDpiForWindow(_hwnd)) / 96.0f * _zoom;
+    const float dpiScale = static_cast<float>(safeDpiForWindow(_hwnd)) / 96.0f * _zoom;
     if (options.backdrop && backdropAvailability() != BackdropAvailability::NeedsWindows11) {
         _renderer.useComposition(true);
     }
@@ -417,6 +450,7 @@ bool Window::render() {
 }
 
 void Window::frameNow() {
+    if (!_hwnd || !_rendererReady) return;
     setOccluded(false);
     _dirty = true;
     render();
@@ -476,7 +510,7 @@ void Window::resized() {
     ::GetClientRect(_hwnd, &client);
     const int width = client.right - client.left;
     const int height = client.bottom - client.top;
-    const float dpiScale = static_cast<float>(::GetDpiForWindow(_hwnd)) / 96.0f * _zoom;
+    const float dpiScale = static_cast<float>(safeDpiForWindow(_hwnd)) / 96.0f * _zoom;
     _renderer.setDpiScale(dpiScale);
     if (width > 0 && height > 0) _renderer.resize(width, height);
     invalidate();
@@ -706,7 +740,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             if (_options.customChrome && wparam == TRUE) {
                 auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
                 if (::IsZoomed(hwnd)) {
-                    const UINT dpi = ::GetDpiForWindow(hwnd);
+                    const UINT dpi = safeDpiForWindow(hwnd);
                     const int fx = ::GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
                                    ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
                     const int fy = ::GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
@@ -728,7 +762,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             ::GetWindowRect(hwnd, &window);
             const long x = GET_X_LPARAM(lparam);
             const long y = GET_Y_LPARAM(lparam);
-            const UINT dpi = ::GetDpiForWindow(hwnd);
+            const UINT dpi = safeDpiForWindow(hwnd);
             const int resizeBorder =
                 ::GetSystemMetricsForDpi(SM_CXFRAME, dpi) + ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
             const int dragHeight = static_cast<int>(std::lround(
@@ -807,7 +841,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
 
         case WM_GETMINMAXINFO: {
             auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
-            const UINT dpi = ::GetDpiForWindow(hwnd);
+            const UINT dpi = safeDpiForWindow(hwnd);
             const float dpiS = static_cast<float>(dpi) / 96.0f;
             const float s = dpiS * _zoom;
             MONITORINFO mi{};
@@ -835,7 +869,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
         case WM_SIZING: {
             if (!_options.squareSizing) break;
             auto* rectangle = reinterpret_cast<RECT*>(lparam);
-            const UINT dpi = ::GetDpiForWindow(hwnd);
+            const UINT dpi = safeDpiForWindow(hwnd);
             const int frameWidth = _options.customChrome ? 0 : (::GetSystemMetricsForDpi(SM_CXFRAME, dpi) * 2);
             const int frameHeight = _options.customChrome ? 0 : (::GetSystemMetricsForDpi(SM_CYFRAME, dpi) * 2);
             const int minimumClient = ::MulDiv(_options.minimumClientWidthDip, static_cast<int>(dpi), 96);
@@ -905,7 +939,7 @@ LRESULT Window::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
                 ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
                                suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            const float wantScale = static_cast<float>(::GetDpiForWindow(hwnd)) / 96.0f * _zoom;
+            const float wantScale = static_cast<float>(safeDpiForWindow(hwnd)) / 96.0f * _zoom;
             if (_rendererReady && std::abs(wantScale - _renderer.dpiScale()) > 1e-4f) {
                 resized();
             }

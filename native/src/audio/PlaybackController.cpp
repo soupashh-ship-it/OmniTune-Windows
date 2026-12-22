@@ -174,10 +174,80 @@ int PlaybackController::estimateLocalBitrateKbps(const std::filesystem::path& fi
     return (rounded >= 16 && rounded <= 4000) ? rounded : 0;
 }
 
+struct PlaybackController::PreviewPortImpl final : preview::Port {
+    explicit PreviewPortImpl(PlaybackController& owner) : owner_(owner) {}
+
+    std::string currentTrackId() const override { return owner_._trackId; }
+    bool canPreview(const preview::PreviewTrack& t) const override {
+        return t.playable && (!t.localPath.empty() || !t.id.empty() || !t.videoId.empty() || !t.title.empty() ||
+                              !t.artist.empty());
+    }
+    bool lookup(uint64_t, const preview::Collection&) override { return false; }
+
+    bool start(uint64_t id, const preview::PreviewTrack& song) override {
+        pendingError.clear();
+        if (!song.localPath.empty()) {
+            if (!owner_._engine.startPreview(song.localPath, pendingStartMs, pendingGain, &pendingError)) {
+                return false;
+            }
+            owner_._previewTrackId = song.id;
+            owner_._previewError.clear();
+            owner_._previewStartedMs = ot::core::nowUnixMs();
+            startedLocal = true;
+            return true;
+        }
+        // Online resolve path: caller spawns worker after releasing _settingsMutex.
+        const uint64_t gen = owner_._previewGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+        auto job = std::make_shared<PreviewResolveJob>();
+        job->gen = gen;
+        job->sessionId = id;
+        job->trackId = song.id;
+        job->startMs = pendingStartMs;
+        job->gain = pendingGain;
+        owner_._previewJob = job;
+        owner_._previewTrackId = song.id;
+        owner_._previewError.clear();
+        spawnJob = std::move(job);
+        startedLocal = false;
+        return true;
+    }
+
+    void stop(uint64_t) override {
+        owner_._previewGen.fetch_add(1, std::memory_order_acq_rel);
+        if (owner_._previewJob) {
+            owner_._previewJob->cancel.store(true, std::memory_order_release);
+            owner_._previewJob.reset();
+        }
+        owner_._engine.stopPreview();
+        owner_._previewTrackId.clear();
+        owner_._previewStartedMs = 0;
+        spawnJob.reset();
+        startedLocal = false;
+    }
+
+    PlaybackController& owner_;
+    int64_t pendingStartMs = 0;
+    float pendingGain = 1.0f;
+    bool startedLocal = false;
+    std::string pendingError;
+    std::shared_ptr<PreviewResolveJob> spawnJob;
+};
+
+PlaybackController::PlaybackController()
+    : _previewPort(std::make_unique<PreviewPortImpl>(*this)),
+      _previewSession(std::make_unique<preview::Session>(*_previewPort)) {}
+
 PlaybackController::~PlaybackController() {
     cancelPreviewResolve();
     cancelPreload();
     stop();
+}
+
+void PlaybackController::syncPreviewActiveLocked() {
+    const auto ph = _previewSession->phase();
+    const bool active = ph == preview::Phase::Looking || ph == preview::Phase::Resolving ||
+                        ph == preview::Phase::Playing || _engine.previewActive();
+    _previewJobActive.store(active, std::memory_order_release);
 }
 
 void PlaybackController::setStreamDependencies(std::shared_ptr<StreamResolver> resolver,
@@ -952,23 +1022,47 @@ bool PlaybackController::isTrackPreloaded(std::string_view trackId) const {
 
 bool PlaybackController::startPreviewFile(const std::filesystem::path& file, std::string trackId, int64_t startMs,
                                           float gain, std::string* error) {
-    cancelPreviewResolve();
-    if (!_engine.startPreview(file, startMs, gain, error)) return false;
+    preview::PreviewTrack pt;
+    pt.id = std::move(trackId);
+    pt.localPath = file.wstring();
+    pt.playable = true;
+    const double nowMs = static_cast<double>(ot::core::nowUnixMs());
+
     std::lock_guard lock(_settingsMutex);
-    _previewTrackId = std::move(trackId);
-    _previewError.clear();
-    _previewStartedMs = ot::core::nowUnixMs();
-    return true;
+    _previewPort->pendingStartMs = (std::max<int64_t>)(0, startMs);
+    _previewPort->pendingGain = gain;
+    _previewPort->startedLocal = false;
+    _previewPort->pendingError.clear();
+    _previewPort->spawnJob.reset();
+    _previewSession->mode = preview::Mode::Menu;
+    const bool ok = _previewSession->begin(preview::songTarget(pt), preview::Trigger::Menu, nowMs) &&
+                    _previewPort->startedLocal;
+    if (ok) {
+        _previewSession->audioStarted(_previewSession->id(), nowMs);
+        syncPreviewActiveLocked();
+        return true;
+    }
+    if (error) {
+        if (!_previewPort->pendingError.empty()) *error = _previewPort->pendingError;
+        else if (_previewSession->hint() == preview::Hint::AlreadyPlaying) *error = "Track is already playing.";
+        else *error = "Could not start preview playback.";
+    }
+    syncPreviewActiveLocked();
+    return false;
 }
 
 void PlaybackController::cancelPreviewResolve() {
     _previewGen.fetch_add(1, std::memory_order_acq_rel);
-    _previewJobActive.store(false, std::memory_order_release);
     std::lock_guard lock(_settingsMutex);
     if (_previewJob) {
         _previewJob->cancel.store(true, std::memory_order_release);
         _previewJob.reset();
     }
+    if (_previewSession && (_previewSession->phase() == preview::Phase::Looking ||
+                            _previewSession->phase() == preview::Phase::Resolving)) {
+        _previewSession->escape();
+    }
+    syncPreviewActiveLocked();
 }
 
 bool PlaybackController::startPreviewOnline(CloudTrackRequest request, int64_t startMs, float gain,
@@ -989,28 +1083,44 @@ bool PlaybackController::startPreviewOnline(CloudTrackRequest request, int64_t s
         return false;
     }
 
-    stopPreview();
-    const uint64_t gen = _previewGen.fetch_add(1, std::memory_order_acq_rel) + 1;
-    auto job = std::make_shared<PreviewResolveJob>();
-    job->gen = gen;
-    job->trackId = request.trackId;
-    job->startMs = (std::max<int64_t>)(0, startMs);
-    job->gain = gain;
-    {
-        std::lock_guard lock(_settingsMutex);
-        _previewJob = job;
-        _previewTrackId = request.trackId;
-        _previewError.clear();
-    }
-    _previewJobActive.store(true, std::memory_order_release);
-
     // Fast path: already cached on disk for known videoId.
     if (cache && !request.videoId.empty()) {
         for (int itag : {251, 140, 250, 249}) {
             if (const auto hit = cache->tryGet(request.videoId, itag)) {
-                return startPreviewFile(*hit, request.trackId, job->startMs, gain, error);
+                return startPreviewFile(*hit, request.trackId, startMs, gain, error);
             }
         }
+    }
+
+    std::shared_ptr<PreviewResolveJob> job;
+    {
+        std::lock_guard lock(_settingsMutex);
+        preview::PreviewTrack pt;
+        pt.id = request.trackId;
+        pt.videoId = request.videoId;
+        pt.title = request.title;
+        pt.artist = request.artist;
+        pt.album = request.album;
+        pt.durationMs = request.durationHintMs;
+        pt.playable = true;
+        _previewPort->pendingStartMs = (std::max<int64_t>)(0, startMs);
+        _previewPort->pendingGain = gain;
+        _previewPort->startedLocal = false;
+        _previewPort->pendingError.clear();
+        _previewPort->spawnJob.reset();
+        _previewSession->mode = preview::Mode::Menu;
+        const double nowMs = static_cast<double>(ot::core::nowUnixMs());
+        const bool began = _previewSession->begin(preview::songTarget(pt), preview::Trigger::Menu, nowMs);
+        job = std::move(_previewPort->spawnJob);
+        if (!began || !job) {
+            if (error) {
+                if (_previewSession->hint() == preview::Hint::AlreadyPlaying) *error = "Track is already playing.";
+                else *error = "Could not start online preview.";
+            }
+            syncPreviewActiveLocked();
+            return false;
+        }
+        syncPreviewActiveLocked();
     }
 
     try {
@@ -1065,12 +1175,11 @@ bool PlaybackController::startPreviewOnline(CloudTrackRequest request, int64_t s
 }
 
 void PlaybackController::stopPreview() {
-    cancelPreviewResolve();
-    _engine.stopPreview();
     std::lock_guard lock(_settingsMutex);
-    _previewTrackId.clear();
+    _previewSession->escape();
+    _previewPort->stop(_previewSession->id());
     _previewError.clear();
-    _previewStartedMs = 0;
+    syncPreviewActiveLocked();
 }
 
 void PlaybackController::setDeviceEqProfiles(std::map<std::wstring, PeqProfile> profiles) {
@@ -1125,13 +1234,13 @@ bool PlaybackController::beginTransition(const std::filesystem::path& incomingFi
 }
 
 PlaybackSnapshot PlaybackController::snapshot() {
-    // Poll completed async online preview resolve jobs and enforce the 20s preview limit.
+    // Poll completed async online preview resolve jobs and advance PreviewSession (single source of truth).
+    const double nowMs = static_cast<double>(ot::core::nowUnixMs());
     std::shared_ptr<PreviewResolveJob> finishedPreview;
     {
         std::lock_guard lock(_settingsMutex);
         if (_previewJob && _previewJob->done.load(std::memory_order_acquire)) {
             finishedPreview = std::move(_previewJob);
-            _previewJobActive.store(false, std::memory_order_release);
         }
     }
     if (finishedPreview &&
@@ -1145,30 +1254,33 @@ PlaybackSnapshot PlaybackController::snapshot() {
                 _previewTrackId = finishedPreview->trackId;
                 _previewError.clear();
                 _previewStartedMs = ot::core::nowUnixMs();
+                _previewSession->audioStarted(finishedPreview->sessionId, nowMs);
+                syncPreviewActiveLocked();
             } else {
                 ot::core::Log::warn("Preview", "engine startPreview failed: " + previewErr);
                 std::lock_guard lock(_settingsMutex);
-                _previewTrackId.clear();
                 _previewError = previewErr.empty() ? "Could not start preview playback." : std::move(previewErr);
-                _previewStartedMs = 0;
+                _previewSession->failed(finishedPreview->sessionId, nowMs);
+                syncPreviewActiveLocked();
             }
         } else {
             ot::core::Log::warn("Preview", "online preview failed: " + finishedPreview->error);
             std::lock_guard lock(_settingsMutex);
-            _previewTrackId.clear();
             _previewError = finishedPreview->error.empty() ? "Could not load track preview." : finishedPreview->error;
-            _previewStartedMs = 0;
+            _previewSession->failed(finishedPreview->sessionId, nowMs);
+            syncPreviewActiveLocked();
         }
     }
-    if (_engine.previewActive()) {
-        int64_t startedMs = 0;
-        {
-            std::lock_guard lock(_settingsMutex);
-            startedMs = _previewStartedMs;
+    {
+        std::lock_guard lock(_settingsMutex);
+        const auto prevPhase = _previewSession->phase();
+        _previewSession->tick(nowMs);
+        if (prevPhase == preview::Phase::Resolving &&
+            _previewSession->phase() == preview::Phase::Hint &&
+            _previewSession->hint() == preview::Hint::Failed && _previewError.empty()) {
+            _previewError = "Preview request timed out.";
         }
-        if (startedMs > 0 && ot::core::nowUnixMs() - startedMs >= kPreviewLimitMs) {
-            stopPreview();
-        }
+        syncPreviewActiveLocked();
     }
 
     const uint64_t gen = _generation.load(std::memory_order_acquire);

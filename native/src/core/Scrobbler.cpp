@@ -1,5 +1,6 @@
 #include "core/Scrobbler.h"
 
+#include "core/JsonSafe.h"
 #include "core/PrivateSession.h"
 #include "core/Util.h"
 
@@ -183,8 +184,8 @@ std::optional<std::string> validateListenBrainzToken(std::string_view token, con
     if (resp.status != 200) return std::nullopt;
     const Json root = Json::parse(resp.body, nullptr, false);
     if (root.is_discarded() || !root.is_object()) return std::nullopt;
-    if (!root.value("valid", false)) return std::nullopt;
-    const std::string user = root.value("user_name", std::string{});
+    if (!jsonBool(root, "valid", false)) return std::nullopt;
+    const std::string user = jsonStr(root, "user_name");
     return user.empty() ? std::nullopt : std::optional<std::string>(user);
 }
 
@@ -220,12 +221,12 @@ void Scrobbler::ensureLoadedLocked() {
     for (const auto& item : root) {
         if (!item.is_object()) continue;
         ScrobbleTrack t;
-        t.title = item.value("title", std::string{});
-        t.artist = item.value("artist", std::string{});
-        t.album = item.value("album", std::string{});
-        t.durationMs = item.value("durationMs", int64_t{0});
-        t.playedMs = item.value("playedMs", int64_t{0});
-        t.startedAtUnix = item.value("startedAtUnix", int64_t{0});
+        t.title = jsonStr(item, "title");
+        t.artist = jsonStr(item, "artist");
+        t.album = jsonStr(item, "album");
+        t.durationMs = jsonInt64(item, "durationMs", 0);
+        t.playedMs = jsonInt64(item, "playedMs", 0);
+        t.startedAtUnix = jsonInt64(item, "startedAtUnix", 0);
         if (!t.title.empty() && !t.artist.empty() && _queue.size() < kMaxQueued) {
             _queue.push_back(std::move(t));
         }

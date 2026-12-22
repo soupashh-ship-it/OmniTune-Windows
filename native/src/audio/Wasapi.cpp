@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ot::audio {
 
@@ -366,6 +367,14 @@ bool WasapiOutput::open(std::wstring_view deviceId, int sampleRate, int channels
     _framesWritten = 0;
     _slew.configure(static_cast<uint32_t>(sampleRate), 6.0);
     _slew.reset(_volumeStage ? _volumeTarget : 1.0f);
+    // Pre-reserve staging buffers to avoid heap allocations on the real-time WASAPI render thread.
+    UINT32 bufferFrames = 0;
+    if (SUCCEEDED(client->GetBufferSize(&bufferFrames)) && bufferFrames > 0) {
+        const size_t cap = static_cast<size_t>(bufferFrames) * 2;
+        _scratch.reserve(cap);
+        _tail.reserve(cap);
+        _renderScratch.reserve(cap);
+    }
     _failure = ExclusiveFailure::None;
     return true;
 }
@@ -380,11 +389,17 @@ void WasapiOutput::clearVolume() {
     _volumeTarget = 1.0f;
 }
 
-std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::size_t frames) {
+std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::size_t frames, bool nonBlocking) {
     if (!interleavedStereo || frames == 0) return 0;
-    std::lock_guard lock(_writeMutex);
+    std::unique_lock lock(_writeMutex, std::defer_lock);
+    if (nonBlocking) {
+        if (!lock.try_lock()) return 0;
+    } else {
+        lock.lock();
+    }
     if (!_client || !_render) return 0;
-    if (!_formatChannels || _formatChannels <= 0) return 0;
+    if (_formatChannels <= 0 || _formatChannels > 32) return 0;
+    if (_formatBits != 16 && _formatBits != 24 && _formatBits != 32) return 0;
 
     auto* client = static_cast<IAudioClient*>(_client);
     auto* render = static_cast<IAudioRenderClient*>(_render);
@@ -392,19 +407,27 @@ std::size_t WasapiOutput::writeInternal(const float* interleavedStereo, std::siz
     UINT32 padding = 0;
     if (FAILED(client->GetCurrentPadding(&padding))) return 0;
     UINT32 bufferFrames = 0;
-    if (FAILED(client->GetBufferSize(&bufferFrames))) return 0;
+    if (FAILED(client->GetBufferSize(&bufferFrames)) || bufferFrames == 0) return 0;
 
     const UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
     const UINT32 count = static_cast<UINT32>(std::min<std::size_t>(frames, available));
-    if (count == 0) return 0;
+    if (count == 0 || count > bufferFrames) return 0;
+    const size_t bytesPerFrame = static_cast<size_t>(_formatChannels) * static_cast<size_t>(_formatBits / 8);
+    if (bytesPerFrame == 0 || static_cast<size_t>(count) > (std::numeric_limits<size_t>::max)() / bytesPerFrame) {
+        return 0;
+    }
+    if (static_cast<size_t>(count) > (std::numeric_limits<size_t>::max)() / 2 / sizeof(float)) return 0;
 
     // Volume stage (only when the app does not already scale the engine output).
     const float gain = _volumeStage ? _slew.next(count, _volumeTarget) : 1.0f;
-    _scratch.resize(static_cast<size_t>(count) * 2);
-    for (size_t i = 0; i < static_cast<size_t>(count) * 2; ++i) _scratch[i] = interleavedStereo[i] * gain;
+    const size_t stereoSamples = static_cast<size_t>(count) * 2;
+    if (stereoSamples > _scratch.capacity()) _scratch.reserve(stereoSamples);
+    _scratch.resize(stereoSamples);
+    for (size_t i = 0; i < stereoSamples; ++i) _scratch[i] = interleavedStereo[i] * gain;
 
-    // Remember the block for the de-click ramp.
-    _tail.assign(_scratch.begin(), _scratch.end());
+    // Remember the block for the de-click ramp without reallocating on RT when reserved.
+    if (stereoSamples <= _tail.capacity()) _tail.assign(_scratch.begin(), _scratch.end());
+    else if (!nonBlocking) _tail.assign(_scratch.begin(), _scratch.end());
 
     BYTE* buffer = nullptr;
     if (FAILED(render->GetBuffer(count, &buffer)) || !buffer) return 0;
@@ -464,34 +487,44 @@ std::size_t WasapiOutput::write(std::span<const float> interleavedStereo) {
 
 void WasapiOutput::fillSilence(std::size_t frames) {
     if (frames == 0) return;
-    _scratch.assign(frames * 2, 0.0f);
-    // Bypass the volume slew: silence is silence.
+    std::lock_guard lock(_writeMutex);
     auto* client = static_cast<IAudioClient*>(_client);
     auto* render = static_cast<IAudioRenderClient*>(_render);
     if (!client || !render) return;
+    if (_formatChannels <= 0 || _formatChannels > 32 ||
+        (_formatBits != 16 && _formatBits != 24 && _formatBits != 32)) {
+        return;
+    }
     UINT32 padding = 0, bufferFrames = 0;
     if (FAILED(client->GetCurrentPadding(&padding)) || FAILED(client->GetBufferSize(&bufferFrames))) return;
     const UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
     const UINT32 count = static_cast<UINT32>(std::min<std::size_t>(frames, available));
     if (count == 0) return;
+    const size_t bytesPerFrame = static_cast<size_t>(_formatChannels) * static_cast<size_t>(_formatBits / 8);
+    if (static_cast<size_t>(count) > (std::numeric_limits<size_t>::max)() / bytesPerFrame) return;
     BYTE* buffer = nullptr;
     if (FAILED(render->GetBuffer(count, &buffer)) || !buffer) return;
-    std::memset(buffer, 0, static_cast<size_t>(count) * _formatChannels * (_formatBits / 8));
+    std::memset(buffer, 0, static_cast<size_t>(count) * bytesPerFrame);
     render->ReleaseBuffer(count, 0);
 }
 
 void WasapiOutput::drainWithFade(int milliseconds) {
-    if (!_client) return;
-    std::vector<float> faded = _tail;
+    if (!_client || _sampleRate <= 0) return;
+    std::vector<float> faded;
+    {
+        std::lock_guard lock(_writeMutex);
+        faded = _tail;
+    }
     if (!faded.empty()) {
         deClickTail(faded.data(), faded.size() / 2, 2, static_cast<uint32_t>(_sampleRate),
                     static_cast<double>(std::max(1, milliseconds)));
     } else {
-        const int frames = std::max(1, _sampleRate * milliseconds / 1000);
+        const int frames = std::max(1, static_cast<int>(static_cast<int64_t>(_sampleRate) * std::max(1, milliseconds) / 1000));
         faded.assign(static_cast<size_t>(frames) * 2, 0.0f);
     }
-    writeInternal(faded.data(), faded.size() / 2);
-    static_cast<IAudioClient*>(_client)->Stop();
+    writeInternal(faded.data(), faded.size() / 2, false);
+    std::lock_guard lock(_writeMutex);
+    if (_client) static_cast<IAudioClient*>(_client)->Stop();
 }
 
 bool WasapiOutput::startRender(RenderProvider provider) {
@@ -517,7 +550,8 @@ void WasapiOutput::stopRender() {
 }
 
 void WasapiOutput::renderLoop() {
-    _renderScratch.assign(static_cast<size_t>(_sampleRate / 10) * 2, 0.0f);
+    const int rate = _sampleRate > 0 ? _sampleRate : 48000;
+    _renderScratch.assign(static_cast<size_t>(std::max(1, rate / 10)) * 2, 0.0f);
     while (!_renderStop.load()) {
         const DWORD wait = ::WaitForSingleObject(static_cast<HANDLE>(_event), 100);
         if (_renderStop.load()) break;
@@ -530,12 +564,15 @@ void WasapiOutput::renderLoop() {
         const UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
         if (available == 0) continue;
 
-        _renderScratch.resize(static_cast<size_t>(available) * 2);
+        if (static_cast<size_t>(available) * 2 > _renderScratch.size()) {
+            _renderScratch.resize(static_cast<size_t>(available) * 2);
+        }
         size_t got = _provider ? _provider(_renderScratch.data(), available) : 0;
         got = std::min<size_t>(got, available);
-        if (got < available)
-            std::fill(_renderScratch.begin() + static_cast<std::ptrdiff_t>(got * 2), _renderScratch.end(), 0.0f);
-        writeInternal(_renderScratch.data(), available);
+        if (got < available) {
+            std::fill_n(_renderScratch.data() + got * 2, (static_cast<size_t>(available) - got) * 2, 0.0f);
+        }
+        writeInternal(_renderScratch.data(), available, true);
     }
 }
 

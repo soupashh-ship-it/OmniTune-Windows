@@ -85,7 +85,7 @@ public:
 
 private:
     void setError(const wchar_t* message, long hr = 0);
-    std::size_t writeInternal(const float* interleavedStereo, std::size_t frames);
+    std::size_t writeInternal(const float* interleavedStereo, std::size_t frames, bool nonBlocking = false);
     void renderLoop();
     void fillSilence(std::size_t frames);
 

@@ -1,4 +1,5 @@
 #include "core/SongRecognizer.h"
+#include "core/JsonSafe.h"
 
 #include <nlohmann/json.hpp>
 
@@ -193,30 +194,30 @@ std::optional<RecognizedTrack> parseShazamDiscoveryResponse(std::string_view jso
     const auto& tr = root["track"];
 
     RecognizedTrack out;
-    out.key = tr.value("key", "");
-    out.title = tr.value("title", "");
-    out.artist = tr.value("subtitle", "");
+    out.key = jsonStr(tr, "key");
+    out.title = jsonStr(tr, "title");
+    out.artist = jsonStr(tr, "subtitle");
     if (out.title.empty()) return std::nullopt;
 
-    out.isrc = tr.value("isrc", "");
-    out.shazamUrl = tr.value("url", "");
+    out.isrc = jsonStr(tr, "isrc");
+    out.shazamUrl = jsonStr(tr, "url");
     if (out.shazamUrl.empty() && !out.key.empty()) {
         out.shazamUrl = "https://www.shazam.com/track/" + out.key;
     }
     if (tr.contains("images") && tr["images"].is_object()) {
-        out.coverUrl = tr["images"].value("coverarthq", tr["images"].value("coverart", ""));
+        out.coverUrl = jsonStr(tr["images"], "coverarthq", jsonStr(tr["images"], "coverart"));
     }
     if (tr.contains("genres") && tr["genres"].is_object()) {
-        out.genre = tr["genres"].value("primary", "");
+        out.genre = jsonStr(tr["genres"], "primary");
     }
     if (tr.contains("sections") && tr["sections"].is_array()) {
         for (const auto& sec : tr["sections"]) {
-            if (!sec.is_object() || sec.value("type", "") != "SONG") continue;
+            if (!sec.is_object() || jsonStr(sec, "type") != "SONG") continue;
             if (sec.contains("metadata") && sec["metadata"].is_array()) {
                 for (const auto& m : sec["metadata"]) {
                     if (!m.is_object()) continue;
-                    const std::string k = toLowerAscii(m.value("title", ""));
-                    const std::string v = m.value("text", "");
+                    const std::string k = toLowerAscii(jsonStr(m, "title"));
+                    const std::string v = jsonStr(m, "text");
                     if (k == "album") out.album = v;
                     else if (k == "label") out.label = v;
                     else if (k == "released") out.year = v;
@@ -239,7 +240,7 @@ std::optional<RecognizedTrack> parseShazamDiscoveryResponse(std::string_view jso
         }
     }
     if (root.contains("matches") && root["matches"].is_array() && !root["matches"].empty() && root["matches"][0].is_object()) {
-        out.offsetSec = root["matches"][0].value("offset", 0.0);
+        out.offsetSec = jsonDouble(root["matches"][0], "offset", 0.0);
     }
     out.recognizedAtUnix = nowUnix > 0 ? nowUnix : nowUnixSeconds();
     return out;
@@ -396,19 +397,19 @@ void RecognitionHistoryStore::ensureLoadedLocked() {
     for (const auto& item : root["entries"]) {
         if (!item.is_object()) continue;
         RecognizedTrack tr;
-        tr.key = item.value("key", "");
-        tr.title = item.value("title", "");
-        tr.artist = item.value("artist", "");
-        tr.album = item.value("album", "");
-        tr.label = item.value("label", "");
-        tr.year = item.value("year", "");
-        tr.genre = item.value("genre", "");
-        tr.isrc = item.value("isrc", "");
-        tr.coverUrl = item.value("coverUrl", "");
-        tr.appleMusicUrl = item.value("appleMusicUrl", "");
-        tr.shazamUrl = item.value("shazamUrl", "");
-        tr.offsetSec = item.value("offsetSec", 0.0);
-        tr.recognizedAtUnix = item.value("recognizedAtUnix", int64_t{0});
+        tr.key = jsonStr(item, "key");
+        tr.title = jsonStr(item, "title");
+        tr.artist = jsonStr(item, "artist");
+        tr.album = jsonStr(item, "album");
+        tr.label = jsonStr(item, "label");
+        tr.year = jsonStr(item, "year");
+        tr.genre = jsonStr(item, "genre");
+        tr.isrc = jsonStr(item, "isrc");
+        tr.coverUrl = jsonStr(item, "coverUrl");
+        tr.appleMusicUrl = jsonStr(item, "appleMusicUrl");
+        tr.shazamUrl = jsonStr(item, "shazamUrl");
+        tr.offsetSec = jsonDouble(item, "offsetSec", 0.0);
+        tr.recognizedAtUnix = jsonInt64(item, "recognizedAtUnix", 0);
         if (!tr.title.empty()) _entries.push_back(std::move(tr));
         if (_entries.size() >= kMaxEntries) break;
     }

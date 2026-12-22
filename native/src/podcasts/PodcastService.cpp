@@ -35,6 +35,33 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr const char* kTag = "Podcasts";
+constexpr int64_t kMaxEpisodeBytes = 1024LL * 1024LL * 1024LL; // 1 GiB cap per episode
+
+std::wstring episodeKeySuffix(std::string_view episodeId) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : episodeId) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    wchar_t buf[24]{};
+    std::swprintf(buf, 24, L" [%08llx]", static_cast<unsigned long long>(h & 0xFFFFFFFFULL));
+    return buf;
+}
+
+bool isStrictlyInsideDir(const fs::path& dir, const fs::path& candidate) {
+    std::error_code ec;
+    const fs::path base = fs::weakly_canonical(dir, ec);
+    if (ec || base.empty()) return false;
+    const fs::path resolved = fs::weakly_canonical(candidate, ec);
+    if (ec || resolved.empty()) return false;
+    auto bIt = base.begin();
+    auto rIt = resolved.begin();
+    for (; bIt != base.end(); ++bIt, ++rIt) {
+        if (rIt == resolved.end()) return false;
+        if (_wcsicmp(bIt->c_str(), rIt->c_str()) != 0) return false;
+    }
+    return rIt != resolved.end();
+}
 
 std::string trimAscii(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
@@ -869,8 +896,8 @@ std::optional<fs::path> PodcastService::downloadEpisode(const PodcastEpisode& ep
     const fs::path destDir = dlRoot / L"Podcasts" / sanitizeFileSegment(ep.showName);
     std::error_code ec;
     fs::create_directories(destDir, ec);
-    const fs::path target =
-        destDir / (sanitizeFileSegment(formatDatePrefix(ep.publishedAt) + ep.title) + ot::core::toWide(ext));
+    const std::wstring stem = sanitizeFileSegment(formatDatePrefix(ep.publishedAt) + ep.title);
+    const fs::path target = destDir / (stem + episodeKeySuffix(ep.id) + ot::core::toWide(ext));
     const fs::path temp = target.wstring() + L".tmp";
 
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
@@ -887,9 +914,17 @@ std::optional<fs::path> PodcastService::downloadEpisode(const PodcastEpisode& ep
         {{"User-Agent", "OmniTune/" OT_APP_VERSION " (+https://github.com/soupashh-ship-it/OmniTune-Windows)"}},
         [&](const ot::core::HttpStreamInfo& info) {
             totalBytes = info.contentLength;
+            if (totalBytes > kMaxEpisodeBytes) {
+                streamErr = "Episode exceeds maximum download size";
+                return false;
+            }
             return info.status >= 200 && info.status < 300;
         },
         [&](std::span<const uint8_t> chunk) {
+            if (doneBytes + static_cast<int64_t>(chunk.size()) > kMaxEpisodeBytes) {
+                streamErr = "Episode exceeds maximum download size";
+                return false;
+            }
             out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
             doneBytes += static_cast<int64_t>(chunk.size());
             if (onProgress && totalBytes > 0) {
@@ -928,8 +963,15 @@ bool PodcastService::deleteEpisodeDownload(std::string_view episodeId) {
     std::scoped_lock lock(_impl->mu);
     const auto p = _impl->store.downloadedFile(episodeId);
     if (p) {
-        std::error_code ec;
-        fs::remove(*p, ec);
+        const fs::path podcastsRoot = _impl->downloadsRoot / L"Podcasts";
+        const DWORD attrs = ::GetFileAttributesW(p->c_str());
+        const bool isReparse = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (!isReparse && isStrictlyInsideDir(podcastsRoot, *p)) {
+            std::error_code ec;
+            fs::remove(*p, ec);
+        } else {
+            ot::core::Log::warn(kTag, "Refused to delete podcast path outside downloads root");
+        }
     }
     const bool cleared = _impl->store.clearDownloadedFile(episodeId);
     if (cleared) (void)_impl->store.save();
@@ -1089,20 +1131,33 @@ bool PodcastService::exportOpml(const fs::path& opmlPath) const {
 
 bool PodcastService::isConnectionMetered() {
     ComPtr<INetworkListManager> nlm;
-    if (FAILED(::CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, __uuidof(INetworkListManager),
-                                  reinterpret_cast<void**>(nlm.GetAddressOf()))) ||
-        !nlm) {
-        return false;
+    HRESULT createHr = ::CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL,
+                                          __uuidof(INetworkListManager),
+                                          reinterpret_cast<void**>(nlm.GetAddressOf()));
+    bool comInit = false;
+    if (createHr == CO_E_NOTINITIALIZED) {
+        comInit = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        if (comInit) {
+            createHr = ::CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL,
+                                          __uuidof(INetworkListManager),
+                                          reinterpret_cast<void**>(nlm.GetAddressOf()));
+        }
     }
-    ComPtr<INetworkCostManager> ncm;
-    if (FAILED(nlm.As(&ncm)) || !ncm) return false;
-    DWORD cost = 0;
-    NLM_SOCKADDR destAddr{};
-    if (FAILED(ncm->GetCost(&cost, &destAddr))) return false;
-    constexpr DWORD kMeteredMask =
-        NLM_CONNECTION_COST_FIXED | NLM_CONNECTION_COST_VARIABLE | NLM_CONNECTION_COST_OVERDATALIMIT |
-        NLM_CONNECTION_COST_ROAMING;
-    return (cost & kMeteredMask) != 0;
+    bool metered = false;
+    if (SUCCEEDED(createHr) && nlm) {
+        ComPtr<INetworkCostManager> ncm;
+        if (SUCCEEDED(nlm.As(&ncm)) && ncm) {
+            DWORD cost = 0;
+            if (SUCCEEDED(ncm->GetCost(&cost, nullptr))) {
+                constexpr DWORD kMeteredMask = NLM_CONNECTION_COST_FIXED | NLM_CONNECTION_COST_VARIABLE |
+                                               NLM_CONNECTION_COST_OVERDATALIMIT | NLM_CONNECTION_COST_ROAMING;
+                metered = (cost & kMeteredMask) != 0;
+            }
+        }
+    }
+    nlm.Reset();
+    if (comInit) ::CoUninitialize();
+    return metered;
 }
 
 } // namespace ot::podcasts

@@ -175,6 +175,7 @@ std::vector<std::string> lookupArtistGenres(std::string_view artistName, std::st
     }
 
     auto res = artistGenres(std::string(mbid), clean, ct);
+    bool lookupFailed = false;
     if (res.genres.empty() && !res.mbid.empty()) {
         try {
             auto a = artist(res.mbid, ct);
@@ -185,10 +186,11 @@ std::vector<std::string> lookupArtistGenres(std::string_view artistName, std::st
         } catch (const YoutubeExplode::Exceptions::OperationCanceledException&) {
             throw;
         } catch (...) {
+            lookupFailed = true;
         }
     }
     if (res.genres.size() > 6) res.genres.resize(6);
-    if (!res.genres.empty() || !res.mbid.empty()) {
+    if (!lookupFailed && (!res.genres.empty() || (!res.mbid.empty() && store.getCached(clean).empty()))) {
         store.set(clean, res.genres, res.mbid);
     }
     return res.genres;

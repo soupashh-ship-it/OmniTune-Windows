@@ -255,12 +255,13 @@ void testMockedTransportRetryCacheAndGenresStore() {
     const std::string fRelLookup = loadText(fs::path(MB_FIXTURE_DIR) / "release_lookup.json");
     const std::string fExplore = loadText(fs::path(MB_FIXTURE_DIR) / "lb_explore.json");
 
+    const std::string repRgId = "11111111-2222-3333-4444-555555555555";
     std::atomic<int> rgAttempts{0};
     net::setTransport([&](std::string_view, std::string_view url,
                           const std::vector<std::pair<std::string, std::string>>& headers,
                           std::string_view) -> ot::core::HttpResponse {
         ot::core::HttpResponse resp;
-        if (url.find("release-group/rep-test") != std::string_view::npos) {
+        if (url.find("release-group/" + repRgId) != std::string_view::npos) {
             if (++rgAttempts == 1) {
                 resp.status = 503;
                 return resp;   // exercises MusicBrainz 503 retry/backoff
@@ -299,20 +300,31 @@ void testMockedTransportRetryCacheAndGenresStore() {
     });
 
     // 1. 503 retry -> album parse -> LRU hit -> disk hit after clearing LRU.
-    const Album al = album("rep-test");
+    const Album al = album(repRgId);
     EXPECT_EQ(rgAttempts.load(), 2);
     EXPECT_EQ(al.tracks.size(), size_t{3});
     EXPECT_EQ(al.tracks[0].isLocallyPlayable(), false);
     const auto s1 = net::stats();
-    (void)album("rep-test");
+    (void)album(repRgId);
     const auto s2 = net::stats();
     EXPECT_EQ(s2.networkRequests, s1.networkRequests);
     EXPECT(s2.memoryHits > s1.memoryHits);
     net::clearMemoryCache();
-    (void)album("rep-test");
+    (void)album(repRgId);
     const auto s3 = net::stats();
     EXPECT_EQ(s3.networkRequests, s2.networkRequests);
     EXPECT(s3.diskHits > s2.diskHits);
+
+    // 1b. Batch G1 (P1-27): reject invalid / non-UUID MBIDs before constructing URLs.
+    bool rejectedBadAlbum = false;
+    try { (void)album("../evil"); } catch (const ApiError&) { rejectedBadAlbum = true; }
+    EXPECT(rejectedBadAlbum);
+    bool rejectedBadArtist = false;
+    try { (void)artist("not-a-uuid?inc=x"); } catch (const ApiError&) { rejectedBadArtist = true; }
+    EXPECT(rejectedBadArtist);
+    bool rejectedBadRec = false;
+    try { (void)recording("x/y"); } catch (const ApiError&) { rejectedBadRec = true; }
+    EXPECT(rejectedBadRec);
 
     // 2. ListenBrainz token forwarding.
     const auto explored = lb::explore("artist:(Daft Punk)", lb::Mode::Medium, "lb-user-tok", {});
@@ -354,6 +366,26 @@ void testMockedTransportRetryCacheAndGenresStore() {
     // Reload from disk.
     ArtistGenresStore reloaded(root / L"artist_genres.json");
     EXPECT_EQ(reloaded.getCached("Radiohead").size(), size_t{5});
+
+    // Batch G1 (P1-26): transient error fetching artist tags must NOT persist an empty genre entry.
+    {
+        const std::string failArtistId = "22222222-3333-4444-5555-666666666666";
+        net::setTransport([&](std::string_view, std::string_view url,
+                              const std::vector<std::pair<std::string, std::string>>&,
+                              std::string_view) -> ot::core::HttpResponse {
+            ot::core::HttpResponse resp;
+            if (url.find("inc=genres") != std::string_view::npos) {
+                resp.status = 200;
+                resp.body = R"({"genres":[]})";
+                return resp;
+            }
+            resp.status = 500;
+            return resp;
+        });
+        const auto emptyRes = lookupArtistGenres("Transient Fail Band", failArtistId, true);
+        EXPECT(emptyRes.empty());
+        EXPECT(ArtistGenresStore::instance().needsRefresh("Transient Fail Band"));
+    }
 
     // Live PublicHostGuard still rejects loopback when transport is cleared.
     net::resetForTests();

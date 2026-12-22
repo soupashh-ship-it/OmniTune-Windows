@@ -1,4 +1,5 @@
 #include "core/WorldMap.h"
+#include "core/JsonSafe.h"
 
 #include <nlohmann/json.hpp>
 
@@ -162,8 +163,8 @@ void ArtistCountryStore::ensureLoadedLocked() {
     for (auto it = root["artists"].begin(); it != root["artists"].end(); ++it) {
         if (!it.value().is_object()) continue;
         ArtistCountryEntry e;
-        e.countryCode = normalizeMapCountryCode(it.value().value("code", ""));
-        e.updatedAtUnix = it.value().value("updatedAt", int64_t{0});
+        e.countryCode = normalizeMapCountryCode(jsonStr(it.value(), "code"));
+        e.updatedAtUnix = jsonInt64(it.value(), "updatedAt", 0);
         _entries[it.key()] = std::move(e);
         if (_entries.size() >= kMaxEntries) break;
     }
@@ -284,7 +285,7 @@ std::string parseMusicBrainzArtistCountry(std::string_view jsonBody) {
     if (!root.contains("artists") || !root["artists"].is_array() || root["artists"].empty()) return {};
     const auto& first = root["artists"][0];
     if (!first.is_object()) return {};
-    std::string code = normalizeMapCountryCode(first.value("country", ""));
+    std::string code = normalizeMapCountryCode(jsonStr(first, "country"));
     if (!code.empty()) return code;
     if (first.contains("area") && first["area"].is_object() &&
         first["area"].contains("iso-3166-1-codes") && first["area"]["iso-3166-1-codes"].is_array() &&

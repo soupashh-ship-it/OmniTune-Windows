@@ -3,6 +3,7 @@
 #include "TestHarness.h"
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using namespace ot::audio;
@@ -50,6 +51,53 @@ int main() {
     EXPECT_EQ(frames, static_cast<size_t>(480));
     EXPECT_EQ(output[0], input[0]);
     EXPECT_EQ(output[input.size() - 1], input[input.size() - 1]);
+
+    // ---- Batch G1: LookAheadLimiter NaN/Inf sanitization & dynamic channels ----
+    {
+        LookAheadLimiter limNaN(48000, 2);
+        std::vector<float> buf(1024, 0.5f);
+        buf[10] = std::numeric_limits<float>::quiet_NaN();
+        buf[11] = std::numeric_limits<float>::infinity();
+        buf[12] = -std::numeric_limits<float>::infinity();
+        limNaN.process(buf);
+        for (float v : buf) {
+            EXPECT(std::isfinite(v));
+            EXPECT(std::abs(v) <= LookAheadLimiter::kCeilingLinear + 1e-4f);
+        }
+
+        LookAheadLimiter limMono(48000, 1);
+        EXPECT_EQ(limMono.channels(), 1);
+        std::vector<float> mono(600, 3.0f);
+        limMono.process(mono);
+        float monoMax = 0.0f;
+        for (float v : mono) {
+            EXPECT(std::isfinite(v));
+            monoMax = std::max(monoMax, std::abs(v));
+        }
+        EXPECT(monoMax > 0.01f && monoMax <= LookAheadLimiter::kCeilingLinear + 1e-4f);
+
+        LookAheadLimiter lim6(48000, 6);
+        EXPECT_EQ(lim6.channels(), 6);
+        std::vector<float> surround(600 * 6, 2.5f);
+        surround[100 * 6 + 5] = 10.0f;
+        lim6.process(surround);
+        for (float v : surround) {
+            EXPECT(std::isfinite(v));
+            EXPECT(std::abs(v) <= LookAheadLimiter::kCeilingLinear + 1e-4f);
+        }
+    }
+
+    // ---- Batch G1: BiquadFilter NaN/Inf recovery ----
+    {
+        BiquadFilter bq;
+        bq.setPeakingEq(48000.0, 1000.0, 1.41, 6.0);
+        std::vector<float> s(64, 0.25f);
+        s[0] = std::numeric_limits<float>::quiet_NaN();
+        s[1] = std::numeric_limits<float>::infinity();
+        bq.processStereo(s);
+        for (float v : s) EXPECT(std::isfinite(v));
+        EXPECT(std::abs(s.back()) > 0.01f);
+    }
 
     return ottest::report("dsp_test");
 }

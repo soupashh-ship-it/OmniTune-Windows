@@ -1,6 +1,7 @@
 #include "video/VideoPlayer.h"
 
 #include "core/Log.h"
+#include "gfx/Device.h"
 
 #include <d3d10.h>
 
@@ -195,7 +196,9 @@ bool VideoPlayer::ensureProcessor(ot::gfx::Renderer& renderer) {
         if (SUCCEEDED(hr)) hr = dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &bitmap_);
     }
     if (FAILED(hr)) {
-        ot::core::Log::warn("Video", "GPU VideoProcessor unavailable (" + hexHr(hr) + "): software fallback");
+        const bool deviceLost = ot::gfx::Device::get().lost(hr);
+        ot::core::Log::warn("Video", deviceLost ? ("GPU device lost creating VideoProcessor (" + hexHr(hr) + ")")
+                                                : ("GPU VideoProcessor unavailable (" + hexHr(hr) + "): software fallback"));
         releaseAll();
         processorFailed_ = true;
         lost_ = true;
@@ -244,9 +247,23 @@ bool VideoPlayer::convert(ot::gfx::Renderer& renderer, const VideoDecoder::Frame
             const HRESULT hr =
                 dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(tw), static_cast<UINT32>(th)),
                                  nullptr, 0, &props, &bitmap_);
-            if (FAILED(hr)) return false;
+            if (FAILED(hr)) {
+                if (ot::gfx::Device::get().lost(hr)) {
+                    releaseAll();
+                    lost_ = true;
+                }
+                return false;
+            }
         }
-        return SUCCEEDED(bitmap_->CopyFromMemory(nullptr, slot.pixels.data(), static_cast<UINT32>(rowBytes64)));
+        const HRESULT copyHr = bitmap_->CopyFromMemory(nullptr, slot.pixels.data(), static_cast<UINT32>(rowBytes64));
+        if (FAILED(copyHr)) {
+            if (ot::gfx::Device::get().lost(copyHr)) {
+                releaseAll();
+                lost_ = true;
+            }
+            return false;
+        }
+        return true;
     }
 
     if (!slot.texture || !ensureProcessor(renderer)) return false;
@@ -257,7 +274,9 @@ bool VideoPlayer::convert(ot::gfx::Renderer& renderer, const VideoDecoder::Frame
         inViews_[idx].Reset();
         const HRESULT hr = vdev_->CreateVideoProcessorInputView(slot.texture.Get(), venum_.Get(), &iv, &inViews_[idx]);
         if (FAILED(hr)) {
-            ot::core::Log::warn("Video", "VideoProcessorInputView failed " + hexHr(hr) + ": software fallback");
+            const bool deviceLost = ot::gfx::Device::get().lost(hr);
+            ot::core::Log::warn("Video", deviceLost ? ("GPU device lost in VideoProcessorInputView " + hexHr(hr))
+                                                    : ("VideoProcessorInputView failed " + hexHr(hr) + ": software fallback"));
             releaseAll();
             processorFailed_ = true;
             lost_ = true;
@@ -271,6 +290,11 @@ bool VideoPlayer::convert(ot::gfx::Renderer& renderer, const VideoDecoder::Frame
     const HRESULT hr = vctx_->VideoProcessorBlt(vp_.Get(), outView_.Get(), 0, 1, &stream);
     if (FAILED(hr)) {
         ot::core::Log::warn("Video", "VideoProcessorBlt failed " + hexHr(hr));
+        if (ot::gfx::Device::get().lost(hr)) {
+            releaseAll();
+            processorFailed_ = true;
+            lost_ = true;
+        }
         return false;
     }
     return true;

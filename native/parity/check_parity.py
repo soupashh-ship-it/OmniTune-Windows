@@ -87,7 +87,10 @@ def check_specs(parity_dir: Path) -> None:
     check(len(rows) == 12, f"test-map.json: expected 12 rows, found {len(rows)}")
     check(all(1 <= row["phase"] <= 4 for row in rows), "test-map.json: phase outside 1..4")
     check(all(row.get("nativeCtest") for row in rows), "test-map.json: row without nativeCtest")
-    check(test_map["count"] if "count" in test_map else True, "test-map.json: count mismatch")
+    check(
+        test_map["count"] == len(rows) if "count" in test_map else True,
+        f"test-map.json: count {test_map.get('count')} != len(rows) {len(rows)}",
+    )
 
 
 def check_dump(dump_dir: Path, fixture: Path | None) -> None:

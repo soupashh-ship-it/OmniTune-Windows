@@ -1,4 +1,5 @@
 #include "lyrics/SongFacts.h"
+#include "core/JsonSafe.h"
 
 #include <nlohmann/json.hpp>
 
@@ -122,21 +123,28 @@ std::optional<int64_t> parseGeniusSongSearchId(std::string_view jsonBody,
     const std::string wantTitle = foldLyricsTitle(expectedTitle);
     const std::string wantArtist = toLowerAscii(expectedArtist);
     int64_t bestId = 0;
-    int bestScore = -1;
+    int bestScore = 0;
 
     for (const Json* hit : hits) {
         if (!hit->is_object() || !hit->contains("result") || !(*hit)["result"].is_object()) continue;
         const auto& r = (*hit)["result"];
-        const int64_t id = r.value("id", int64_t{0});
+        const int64_t id = ot::core::jsonInt64(r, "id", 0);
         if (id <= 0) continue;
-        const std::string t = foldLyricsTitle(r.value("title", ""));
-        const std::string a = toLowerAscii(r.value("artist_names", r.contains("primary_artist") && r["primary_artist"].is_object()
-                                                                       ? r["primary_artist"].value("name", "")
-                                                                       : ""));
+        const std::string t = foldLyricsTitle(ot::core::jsonStr(r, "title"));
+        const std::string fallbackArtist =
+            (r.contains("primary_artist") && r["primary_artist"].is_object())
+                ? ot::core::jsonStr(r["primary_artist"], "name")
+                : std::string{};
+        const std::string a = toLowerAscii(ot::core::jsonStr(r, "artist_names", fallbackArtist));
         int score = 0;
-        if (!wantTitle.empty() && t == wantTitle) score += 10;
-        else if (!wantTitle.empty() && (t.find(wantTitle) != std::string::npos || wantTitle.find(t) != std::string::npos)) score += 5;
-        if (!wantArtist.empty() && (a.find(wantArtist) != std::string::npos || wantArtist.find(a) != std::string::npos)) score += 6;
+        if (!wantTitle.empty() && !t.empty()) {
+            if (t == wantTitle) score += 10;
+            else if (t.find(wantTitle) != std::string::npos || wantTitle.find(t) != std::string::npos) score += 5;
+        }
+        if (!wantArtist.empty() && !a.empty() &&
+            (a.find(wantArtist) != std::string::npos || wantArtist.find(a) != std::string::npos)) {
+            score += 6;
+        }
         if (score > bestScore) {
             bestScore = score;
             bestId = id;
@@ -156,18 +164,18 @@ std::optional<SongFacts> parseGeniusSongDetails(std::string_view jsonBody) {
 
     SongFacts facts;
     facts.source = "genius";
-    facts.title = song.value("title", "");
-    facts.artist = song.value("artist_names", "");
+    facts.title = ot::core::jsonStr(song, "title");
+    facts.artist = ot::core::jsonStr(song, "artist_names");
     if (facts.artist.empty() && song.contains("primary_artist") && song["primary_artist"].is_object()) {
-        facts.artist = song["primary_artist"].value("name", "");
+        facts.artist = ot::core::jsonStr(song["primary_artist"], "name");
     }
-    facts.releaseDate = song.value("release_date_for_display", song.value("release_date", ""));
-    facts.url = song.value("url", "");
+    facts.releaseDate = ot::core::jsonStr(song, "release_date_for_display", ot::core::jsonStr(song, "release_date"));
+    facts.url = ot::core::jsonStr(song, "url");
     if (song.contains("album") && song["album"].is_object()) {
-        facts.album = song["album"].value("name", "");
+        facts.album = ot::core::jsonStr(song["album"], "name");
     }
     if (song.contains("description") && song["description"].is_object()) {
-        std::string plain = trimWhitespace(song["description"].value("plain", ""));
+        std::string plain = trimWhitespace(ot::core::jsonStr(song["description"], "plain"));
         if (plain != "?" && plain != "N/A") {
             facts.description = std::move(plain);
         }
@@ -177,7 +185,7 @@ std::optional<SongFacts> parseGeniusSongDetails(std::string_view jsonBody) {
         std::map<SongRelationKind, std::size_t> perKind;
         for (const auto& group : song["song_relationships"]) {
             if (!group.is_object()) continue;
-            auto kind = mapGeniusRelationshipType(group.value("relationship_type", ""));
+            auto kind = mapGeniusRelationshipType(ot::core::jsonStr(group, "relationship_type"));
             if (!kind) continue;
             if (!group.contains("songs") || !group["songs"].is_array()) continue;
             for (const auto& rel : group["songs"]) {
@@ -185,12 +193,12 @@ std::optional<SongFacts> parseGeniusSongDetails(std::string_view jsonBody) {
                 if (!rel.is_object()) continue;
                 SongRelation item;
                 item.kind = *kind;
-                item.title = rel.value("title", "");
-                item.artist = rel.value("artist_names", "");
+                item.title = ot::core::jsonStr(rel, "title");
+                item.artist = ot::core::jsonStr(rel, "artist_names");
                 if (item.artist.empty() && rel.contains("primary_artist") && rel["primary_artist"].is_object()) {
-                    item.artist = rel["primary_artist"].value("name", "");
+                    item.artist = ot::core::jsonStr(rel["primary_artist"], "name");
                 }
-                item.url = rel.value("url", "");
+                item.url = ot::core::jsonStr(rel, "url");
                 if (!item.title.empty()) {
                     facts.relations.push_back(std::move(item));
                     ++perKind[*kind];
@@ -217,17 +225,17 @@ std::optional<SongFacts> parseMusicBrainzRecordingFacts(std::string_view jsonBod
 
     SongFacts facts;
     facts.source = "musicbrainz";
-    facts.title = rec.value("title", "");
+    facts.title = ot::core::jsonStr(rec, "title");
     if (rec.contains("artist-credit") && rec["artist-credit"].is_array() && !rec["artist-credit"].empty()) {
         const auto& ac = rec["artist-credit"][0];
-        if (ac.is_object()) facts.artist = ac.value("name", "");
+        if (ac.is_object()) facts.artist = ot::core::jsonStr(ac, "name");
     }
-    facts.releaseDate = rec.value("first-release-date", "");
+    facts.releaseDate = ot::core::jsonStr(rec, "first-release-date");
     if (rec.contains("releases") && rec["releases"].is_array() && !rec["releases"].empty()) {
         const auto& rel = rec["releases"][0];
-        if (rel.is_object()) facts.album = rel.value("title", "");
+        if (rel.is_object()) facts.album = ot::core::jsonStr(rel, "title");
     }
-    const std::string disambig = trimWhitespace(rec.value("disambiguation", ""));
+    const std::string disambig = trimWhitespace(ot::core::jsonStr(rec, "disambiguation"));
     if (!disambig.empty()) {
         facts.description = disambig;
     } else if (!facts.album.empty() || !facts.releaseDate.empty()) {
@@ -236,7 +244,7 @@ std::optional<SongFacts> parseMusicBrainzRecordingFacts(std::string_view jsonBod
         if (!facts.releaseDate.empty()) facts.description += " (" + facts.releaseDate + ")";
         facts.description += ".";
     }
-    const std::string mbid = rec.value("id", "");
+    const std::string mbid = ot::core::jsonStr(rec, "id");
     if (!mbid.empty()) facts.url = "https://musicbrainz.org/recording/" + mbid;
     return facts.description.empty() ? std::nullopt : std::optional<SongFacts>(std::move(facts));
 }

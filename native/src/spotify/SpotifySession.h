@@ -44,7 +44,9 @@ public:
                         const AccountValidator& validator = {}, const AccountPersister& persister = {});
 
     // Ensures a valid bearer token for the active account, minting/refreshing via `sp_dc` when expired.
-    std::string validAccessToken(bool forceRefresh = false, const SpotifyAuth::HttpRequester& requester = {});
+    // When `staleToken` is non-empty during a forced 401 refresh, skips re-minting if another thread already refreshed it.
+    std::string validAccessToken(bool forceRefresh = false, const SpotifyAuth::HttpRequester& requester = {},
+                                 std::string_view staleToken = {});
     std::string anonymousAccessToken(bool forceRefresh = false, const SpotifyAuth::HttpRequester& requester = {});
 
 private:

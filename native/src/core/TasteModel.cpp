@@ -1,5 +1,6 @@
 #include "core/TasteModel.h"
 
+#include "core/JsonSafe.h"
 #include "core/PrivateSession.h"
 #include "core/Util.h"
 
@@ -225,22 +226,24 @@ bool TasteModel::load(const std::filesystem::path& file) {
     if (!text) return false;
     const json doc = json::parse(*text, nullptr, false);
     if (doc.is_discarded() || !doc.is_object()) return false;
-    totalEvents_ = doc.value("totalEvents", uint64_t{0});
-    completions_ = doc.value("completions", uint64_t{0});
-    skips_ = doc.value("skips", uint64_t{0});
+    totalEvents_ = jsonUint64(doc, "totalEvents", 0);
+    completions_ = jsonUint64(doc, "completions", 0);
+    skips_ = jsonUint64(doc, "skips", 0);
     auto readMap = [](const json& obj, std::unordered_map<std::string, TasteStat>& out) {
         if (!obj.is_object()) return;
         for (auto it = obj.begin(); it != obj.end(); ++it) {
             if (!it.value().is_object()) continue;
             TasteStat st;
-            st.plays = it.value().value("p", 0.0f);
-            st.skips = it.value().value("s", 0.0f);
-            st.completions = it.value().value("c", 0.0f);
-            st.liked = it.value().value("l", false);
-            st.lastPlayedUnix = it.value().value("t", int64_t{0});
+            st.plays = jsonFloat(it.value(), "p", 0.0f);
+            st.skips = jsonFloat(it.value(), "s", 0.0f);
+            st.completions = jsonFloat(it.value(), "c", 0.0f);
+            st.liked = jsonBool(it.value(), "l", false);
+            st.lastPlayedUnix = jsonInt64(it.value(), "t", 0);
             if (it.value().contains("d") && it.value()["d"].is_array()) {
-                for (std::size_t i = 0; i < 4 && i < it.value()["d"].size(); ++i)
-                    st.daypart[i] = it.value()["d"][i].get<float>();
+                for (std::size_t i = 0; i < 4 && i < it.value()["d"].size(); ++i) {
+                    const auto& dv = it.value()["d"][i];
+                    if (dv.is_number()) st.daypart[i] = static_cast<float>(dv.get<double>());
+                }
             }
             out[it.key()] = st;
         }

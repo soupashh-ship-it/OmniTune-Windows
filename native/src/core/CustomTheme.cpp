@@ -1,4 +1,5 @@
 #include "core/CustomTheme.h"
+#include "core/JsonSafe.h"
 
 #include <nlohmann/json.hpp>
 
@@ -123,10 +124,10 @@ std::optional<CustomThemeSpec> parseCustomThemeJson(std::string_view jsonText, s
     };
 
     CustomThemeSpec out;
-    out.id = root.value("id", std::string{"custom"});
-    out.name = root.value("name", std::string{"Imported Theme"});
+    out.id = jsonStr(root, "id", "custom");
+    out.name = jsonStr(root, "name", "Imported Theme");
     if (out.name.size() > 64) out.name.resize(64);
-    out.isLight = root.value("isLight", false);
+    out.isLight = jsonBool(root, "isLight", false);
 
     if (!readColor("bgBase", out.bgBase) ||
         !readColor("bgRaised", out.bgRaised) ||

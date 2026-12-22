@@ -1,4 +1,5 @@
 #include "core/StorageSync.h"
+#include "core/JsonSafe.h"
 
 #include <nlohmann/json.hpp>
 
@@ -170,9 +171,9 @@ void DownloadSyncStore::ensureLoadedLocked() {
     const Json root = Json::parse(raw, nullptr, false);
     if (root.is_discarded() || !root.is_object()) return;
 
-    _rules.syncLikedSongs = root.value("syncLikedSongs", false);
-    _rules.storageCapMb = root.value("storageCapMb", uint64_t{2048});
-    _rules.pauseOnMetered = root.value("pauseOnMetered", true);
+    _rules.syncLikedSongs = jsonBool(root, "syncLikedSongs", false);
+    _rules.storageCapMb = jsonUint64(root, "storageCapMb", 2048);
+    _rules.pauseOnMetered = jsonBool(root, "pauseOnMetered", true);
     const auto readStrList = [&](const char* key, std::vector<std::string>& dst) {
         dst.clear();
         if (root.contains(key) && root[key].is_array()) {

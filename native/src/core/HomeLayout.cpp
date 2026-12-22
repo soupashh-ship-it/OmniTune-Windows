@@ -1,5 +1,6 @@
 #include "core/HomeLayout.h"
 
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 
 #include <windows.h>
@@ -109,11 +110,11 @@ bool HomeLayoutConfig::load(const std::filesystem::path& file) {
         for (const auto& j : doc["pins"]) {
             if (!j.is_object()) continue;
             HomePin p;
-            p.kind = j.value("kind", std::string());
-            p.id = j.value("id", std::string());
-            p.title = j.value("title", std::string());
-            p.subtitle = j.value("subtitle", std::string());
-            p.cover = j.value("cover", std::string());
+            p.kind = jsonStr(j, "kind");
+            p.id = jsonStr(j, "id");
+            p.title = jsonStr(j, "title");
+            p.subtitle = jsonStr(j, "subtitle");
+            p.cover = jsonStr(j, "cover");
             if (!p.kind.empty() && !p.id.empty()) pins.push_back(std::move(p));
         }
     }

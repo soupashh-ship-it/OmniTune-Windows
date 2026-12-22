@@ -40,12 +40,42 @@ void initTokenFromEnv() {
     (void)once;
 }
 
+bool isHexChar(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool isValidMbid(std::string_view id) {
+    if (id.size() != 36) return false;
+    for (size_t i = 0; i < 36; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else if (!isHexChar(id[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isValidWikidataId(std::string_view q) {
+    if (q.size() < 2 || q.size() > 16 || q[0] != 'Q') return false;
+    for (size_t i = 1; i < q.size(); ++i) {
+        if (q[i] < '0' || q[i] > '9') return false;
+    }
+    return true;
+}
+
+json requireFetch(const Request& r, const CT& ct) {
+    auto res = net::fetch(r, ct);
+    if (!res) throw ApiError(0, "Empty response from " + r.url);
+    return std::move(*res);
+}
+
 json mbGet(const std::string& pathAndQuery, std::chrono::seconds ttl, const CT& ct) {
     Request r;
     r.service = Service::MusicBrainz;
     r.url = kMb + pathAndQuery + (pathAndQuery.find('?') == std::string::npos ? "?" : "&") + "fmt=json";
     r.ttl = ttl;
-    return *net::fetch(r, ct);
+    return requireFetch(r, ct);
 }
 
 std::optional<json> mbCached(const std::string& pathAndQuery, std::chrono::seconds ttl) {
@@ -64,7 +94,7 @@ json lbGet(const std::string& url, const CT& ct, bool sendToken = false) {
     r.url = url;
     r.ttl = net::ttl::listenBrainz;
     r.sendToken = sendToken;
-    return *net::fetch(r, ct);
+    return requireFetch(r, ct);
 }
 
 json lbPost(const std::string& url, const json& body, const CT& ct) {
@@ -74,12 +104,15 @@ json lbPost(const std::string& url, const json& body, const CT& ct) {
     r.method = "POST";
     r.body = body.dump();
     r.ttl = net::ttl::listenBrainz;
-    return *net::fetch(r, ct);
+    return requireFetch(r, ct);
 }
 
 std::string enc(const std::string& s) { return core::urlEncode(s); }
 
-std::string artistLookupPath(const std::string& id) { return "artist/" + id + "?inc=tags+url-rels"; }
+std::string artistLookupPath(const std::string& id) {
+    if (!isValidMbid(id)) throw ApiError(0, "MusicBrainz: invalid artist MBID");
+    return "artist/" + id + "?inc=tags+url-rels";
+}
 
 // The Wikipedias whose article titles are kept from a Wikidata entity (the UI languages).
 constexpr const char* kWikis[] = {"tr", "en", "de", "es", "fr", "pt", "ru", "uk", "id", "ja", "ko"};
@@ -87,12 +120,13 @@ constexpr const char* kWikis[] = {"tr", "en", "de", "es", "fr", "pt", "ru", "uk"
 // Fetches a Wikidata entity (~100 KB, never stored itself) and caches what is used of it: the P18 photo's file name
 // and the article titles of kWikis.
 json fetchWikidataEntity(const std::string& q, const CT& ct) {
+    if (!isValidWikidataId(q)) throw ApiError(0, "Wikidata: invalid entity ID");
     Request r;
     r.service = Service::Wikidata;
     r.url = "https://www.wikidata.org/wiki/Special:EntityData/" + q + ".json";
     r.ttl = net::ttl::wikidata;
     r.store = false;
-    const json entity = *net::fetch(r, ct);
+    const json entity = requireFetch(r, ct);
     net::cachePut("wikidata-p18 " + q, json{{"file", detail::wikidataImageFile(entity)}}.dump());
     json titles = json::object();
     for (const char* wiki : kWikis)
@@ -106,7 +140,7 @@ std::vector<Image> artistImages(const json& lookup, const CT& ct, bool cacheOnly
     std::string file = detail::commonsFileFromRels(lookup);
     if (file.empty()) {
         const std::string q = detail::wikidataId(lookup);
-        if (q.empty()) return {};
+        if (!isValidWikidataId(q)) return {};
         const std::string key = "wikidata-p18 " + q;
         if (auto cached = net::cacheGet(key, net::ttl::wikidata)) {
             file = detail::str(json::parse(*cached, nullptr, false), "file");
@@ -130,7 +164,7 @@ std::vector<Image> artistImages(const json& lookup, const CT& ct, bool cacheOnly
 // bioSource, bioUrl and adds the article to the links. Best effort (throws only on cancellation).
 void addWikipediaBio(ArtistPage& page, const json& lookup, const CT& ct) {
     const std::string q = detail::wikidataId(lookup);
-    if (q.empty()) return;
+    if (!isValidWikidataId(q)) return;
     const std::string key = "wikidata-sitelinks " + q;
     auto cached = net::cacheGet(key, net::ttl::wikidata);
     if (!cached) {
@@ -150,7 +184,9 @@ void addWikipediaBio(ArtistPage& page, const json& lookup, const CT& ct) {
         r.service = Service::Wikidata;
         r.url = "https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/" + enc(path);
         r.ttl = net::ttl::wikidata;
-        const auto summary = detail::parseWikipediaSummary(*net::fetch(r, ct));
+        const auto fetched = net::fetch(r, ct);
+        if (!fetched) continue;
+        const auto summary = detail::parseWikipediaSummary(*fetched);
         if (summary.text.empty()) continue;
         page.bio = summary.text;
         page.bioSource = "Wikipedia";
@@ -163,7 +199,7 @@ void addWikipediaBio(ArtistPage& page, const json& lookup, const CT& ct) {
 // Fill photos only from what is already cached (no network): used for shelves of many artists.
 void fillCachedImages(std::vector<Artist>& artists) {
     for (auto& a : artists) {
-        if (!a.images.empty() || a.id.empty()) continue;
+        if (!a.images.empty() || !isValidMbid(a.id)) continue;
         try {
             if (auto lookup = mbCached(artistLookupPath(a.id), net::ttl::lookup)) {
                 a.images = artistImages(*lookup, {}, true);
@@ -279,6 +315,10 @@ ArtistGenres artistGenres(const std::string& mbid, const std::string& name, cons
         out.mbid = detail::pickArtistByName(mbGet(std::format("artist?query={}&limit=5", enc(q)), net::ttl::search, ct), name);
         if (out.mbid.empty()) return out;
     }
+    if (!isValidMbid(out.mbid)) {
+        out.mbid.clear();
+        return out;
+    }
     out.genres = detail::parseGenres(mbGet("artist/" + out.mbid + "?inc=genres", net::ttl::lookup, ct), 5);
     return out;
 }
@@ -293,6 +333,7 @@ Artist artist(const std::string& artistId, const CT& ct) {
 }
 
 std::vector<Album> artistReleaseGroups(const std::string& artistId, const CT& ct) {
+    if (!isValidMbid(artistId)) throw ApiError(0, "MusicBrainz: invalid artist MBID");
     std::vector<Album> all;
     constexpr int kPage = 100, kMaxPages = 10;
     for (int page = 0; page < kMaxPages; ++page) {
@@ -311,6 +352,7 @@ std::vector<Album> artistReleaseGroups(const std::string& artistId, const CT& ct
 }
 
 Album album(const std::string& releaseGroupId, const CT& ct) {
+    if (!isValidMbid(releaseGroupId)) throw ApiError(0, "MusicBrainz: invalid release-group MBID");
     const json rg =
         mbGet("release-group/" + releaseGroupId + "?inc=artist-credits+releases+tags+media", net::ttl::lookup, ct);
     Album a = detail::parseReleaseGroup(rg);
@@ -319,7 +361,7 @@ Album album(const std::string& releaseGroupId, const CT& ct) {
         a.images = coverArt(a.id);
     }
     const std::string releaseId = detail::pickRepresentativeRelease(rg);
-    if (releaseId.empty()) return a;
+    if (releaseId.empty() || !isValidMbid(releaseId)) return a;
     const json release =
         mbGet("release/" + releaseId + "?inc=recordings+artist-credits+labels+media", net::ttl::lookup, ct);
     detail::applyRelease(a, release);
@@ -327,11 +369,13 @@ Album album(const std::string& releaseGroupId, const CT& ct) {
 }
 
 std::string releaseGroupOfRelease(const std::string& releaseId, const CT& ct) {
+    if (!isValidMbid(releaseId)) throw ApiError(0, "MusicBrainz: invalid release MBID");
     const json release = mbGet("release/" + releaseId + "?inc=release-groups", net::ttl::lookup, ct);
     return detail::str(detail::get(release, "release-group"), "id");
 }
 
 Track recording(const std::string& recordingId, const CT& ct) {
+    if (!isValidMbid(recordingId)) throw ApiError(0, "MusicBrainz: invalid recording MBID");
     const json rec =
         mbGet("recording/" + recordingId + "?inc=artist-credits+releases+release-groups", net::ttl::lookup, ct);
     // A lookup is one search hit without the score: the same parser picks the album.
@@ -341,6 +385,7 @@ Track recording(const std::string& recordingId, const CT& ct) {
 }
 
 Credits recordingCredits(const std::string& recordingId, const CT& ct) {
+    if (!isValidMbid(recordingId)) throw ApiError(0, "MusicBrainz: invalid recording MBID");
     // work-level-rels: the works' own relationships of the requested kinds (artist-rels: composer, lyricist...).
     const json rec = mbGet("recording/" + recordingId +
                                "?inc=artist-credits+artist-rels+work-rels+work-level-rels+label-rels",
@@ -437,6 +482,7 @@ Credits songCredits(const std::string& title, const std::string& artist, int dur
 
 // ---- Song relations and announced releases --------------------------------------------------------------------
 SongRelations recordingRelations(const std::string& recordingId, const CT& ct) {
+    if (!isValidMbid(recordingId)) throw ApiError(0, "MusicBrainz: invalid recording MBID");
     const json rec = mbGet("recording/" + recordingId + "?inc=recording-rels+work-rels+artist-credits", net::ttl::lookup, ct);
     auto r = detail::parseRecordingRelations(rec);
     SongRelations out;
@@ -444,7 +490,7 @@ SongRelations recordingRelations(const std::string& recordingId, const CT& ct) {
     out.sampledIn = std::move(r.sampledIn);
     out.remixOf = std::move(r.remixOf);
     out.remixedBy = std::move(r.remixedBy);
-    if (!r.workIds.empty()) {
+    if (!r.workIds.empty() && isValidMbid(r.workIds[0])) {
         // The work's performances: its covers, or (this one being a cover) the original it covers.
         const json work = mbGet("work/" + r.workIds[0] + "?inc=recording-rels+artist-credits", net::ttl::lookup, ct);
         auto w = detail::parseWorkRecordings(work, r.artist);
@@ -476,8 +522,11 @@ std::vector<Album> upcomingReleaseGroups(const std::vector<std::string>& artistI
     constexpr size_t kBatch = 15;
     for (size_t i = 0; i < artistIds.size(); i += kBatch) {
         std::string ids;
-        for (size_t k = i; k < std::min(artistIds.size(), i + kBatch); ++k)
+        for (size_t k = i; k < std::min(artistIds.size(), i + kBatch); ++k) {
+            if (!isValidMbid(artistIds[k])) continue;
             ids += (ids.empty() ? "arid:" : " OR arid:") + artistIds[k];
+        }
+        if (ids.empty()) continue;
         const std::string q = "(" + ids + ") AND firstreleasedate:[" + tomorrow + " TO 2100-12-31]";
         const json root = mbGet(std::format("release-group?query={}&limit=100", enc(q)), net::ttl::search, ct);
         for (auto& a : detail::parseReleaseGroupSearch(root, false, 100))
@@ -488,6 +537,7 @@ std::vector<Album> upcomingReleaseGroups(const std::vector<std::string>& artistI
 
 // ---- ListenBrainz --------------------------------------------------------------------------------------------
 std::vector<Track> topTracksForArtist(const std::string& artistId, int limit, const CT& ct) {
+    if (!isValidMbid(artistId)) throw ApiError(0, "MusicBrainz: invalid artist MBID");
     initTokenFromEnv();
     if (!g_topRecordingsNeedsAuth || net::hasListenBrainzToken()) {
         try {
@@ -506,6 +556,7 @@ std::vector<Track> topTracksForArtist(const std::string& artistId, int limit, co
 }
 
 std::vector<Artist> similarArtists(const std::string& artistId, int limit, const CT& ct) {
+    if (!isValidMbid(artistId)) throw ApiError(0, "MusicBrainz: invalid artist MBID");
     try {
         auto out = detail::parseSimilarArtists(
             lbGet(std::format("{}similar-artists/json?artist_mbids={}&algorithm={}", kLbLabs, artistId,

@@ -1,5 +1,6 @@
 #include "lyrics/LyricsCache.h"
 
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 
 #include <nlohmann/json.hpp>
@@ -60,9 +61,9 @@ std::vector<WordSpan> wordsFromJson(const json& arr) {
     for (const auto& item : arr) {
         if (!item.is_object()) continue;
         WordSpan w;
-        w.timeMs = item.value("timeMs", int64_t{0});
-        w.endMs = item.value("endMs", int64_t{-1});
-        w.text = ot::core::toWide(item.value("text", std::string{}));
+        w.timeMs = ot::core::jsonInt64(item, "timeMs", 0);
+        w.endMs = ot::core::jsonInt64(item, "endMs", -1);
+        w.text = ot::core::toWide(ot::core::jsonStr(item, "text"));
         out.push_back(std::move(w));
     }
     return out;
@@ -98,21 +99,21 @@ json richLyricsToJson(const RichLyrics& l) {
 std::optional<RichLyrics> richLyricsFromJson(const json& j) {
     if (!j.is_object()) return std::nullopt;
     RichLyrics out;
-    out.synced = j.value("synced", false);
-    out.instrumental = j.value("instrumental", false);
-    out.wordSynced = j.value("wordSynced", false);
-    out.source = j.value("source", std::string{});
-    out.lrclibId = j.value("lrclibId", int64_t{0});
-    out.language = j.value("language", std::string{});
+    out.synced = ot::core::jsonBool(j, "synced", false);
+    out.instrumental = ot::core::jsonBool(j, "instrumental", false);
+    out.wordSynced = ot::core::jsonBool(j, "wordSynced", false);
+    out.source = ot::core::jsonStr(j, "source");
+    out.lrclibId = ot::core::jsonInt64(j, "lrclibId", 0);
+    out.language = ot::core::jsonStr(j, "language");
     if (const auto it = j.find("lines"); it != j.end() && it->is_array()) {
         out.lines.reserve(it->size());
         for (const auto& item : *it) {
             if (!item.is_object()) continue;
             RichLine line;
-            line.timeMs = item.value("timeMs", int64_t{-1});
-            line.endMs = item.value("endMs", int64_t{-1});
-            line.text = ot::core::toWide(item.value("text", std::string{}));
-            const int voiceInt = item.value("voice", 0);
+            line.timeMs = ot::core::jsonInt64(item, "timeMs", -1);
+            line.endMs = ot::core::jsonInt64(item, "endMs", -1);
+            line.text = ot::core::toWide(ot::core::jsonStr(item, "text"));
+            const int voiceInt = ot::core::jsonInt(item, "voice", 0);
             line.voice = voiceInt == 1 ? LyricsVoice::Two
                                        : (voiceInt == 2 ? LyricsVoice::Both : LyricsVoice::One);
             if (const auto wit = item.find("words"); wit != item.end()) line.words = wordsFromJson(*wit);
@@ -211,10 +212,10 @@ bool LyricsOffsetStore::load() {
         if (v.is_number_integer()) {
             e.offsetMs = std::clamp(v.get<int>(), kMinOffsetMs, kMaxOffsetMs);
         } else if (v.is_object()) {
-            e.offsetMs = std::clamp(v.value("offsetMs", 0), kMinOffsetMs, kMaxOffsetMs);
-            e.choice.kind = choiceKindFromString(v.value("kind", std::string("auto")));
-            e.choice.lrclibId = v.value("lrclibId", int64_t{0});
-            e.choice.source = v.value("source", std::string{});
+            e.offsetMs = std::clamp(ot::core::jsonInt(v, "offsetMs", 0), kMinOffsetMs, kMaxOffsetMs);
+            e.choice.kind = choiceKindFromString(ot::core::jsonStr(v, "kind", "auto"));
+            e.choice.lrclibId = ot::core::jsonInt64(v, "lrclibId", 0);
+            e.choice.source = ot::core::jsonStr(v, "source");
         } else {
             continue;
         }
@@ -313,9 +314,9 @@ std::optional<LyricsDiskCache::CachedEntry> LyricsDiskCache::loadEntry(std::stri
     if (!doc.is_object()) return std::nullopt;
 
     CachedEntry out;
-    out.found = doc.value("found", false);
-    out.exhausted = doc.value("exhausted", false);
-    out.updatedEpochSec = doc.value("updatedAt", int64_t{0});
+    out.found = ot::core::jsonBool(doc, "found", false);
+    out.exhausted = ot::core::jsonBool(doc, "exhausted", false);
+    out.updatedEpochSec = ot::core::jsonInt64(doc, "updatedAt", 0);
     if (const auto it = doc.find("tried"); it != doc.end() && it->is_array()) {
         for (const auto& s : *it) {
             if (s.is_string()) out.triedSources.push_back(s.get<std::string>());
@@ -413,12 +414,12 @@ std::optional<RomanizationResult> RomanizationCache::load(std::string_view key) 
     if (!doc.is_object()) return std::nullopt;
 
     RomanizationResult out;
-    out.language = doc.value("language", std::string{});
-    const int sc = doc.value("script", 0);
+    out.language = ot::core::jsonStr(doc, "language");
+    const int sc = ot::core::jsonInt(doc, "script", 0);
     if (sc >= static_cast<int>(RomanizeScript::None) && sc <= static_cast<int>(RomanizeScript::Cyrillic)) {
         out.script = static_cast<RomanizeScript>(sc);
     }
-    out.source = doc.value("source", std::string{});
+    out.source = ot::core::jsonStr(doc, "source");
     if (const auto it = doc.find("lines"); it != doc.end() && it->is_array()) {
         out.lines.reserve(it->size());
         for (const auto& s : *it) {

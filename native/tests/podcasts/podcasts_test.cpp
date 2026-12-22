@@ -442,6 +442,22 @@ void testTranscriptAutoDetectionActiveCueAndCacheRoundTrip() {
     EXPECT(svc.loadTranscript(hugeEp, nullptr, &hugeErr).empty());
     EXPECT(!hugeErr.empty());
 
+    // Batch G1 (P1-12): deleteEpisodeDownload refuses to remove files outside downloads/Podcasts.
+    const fs::path outsideFile = root / L"do-not-delete.mp3";
+    {
+        std::ofstream out(outsideFile, std::ios::binary | std::ios::trunc);
+        out << "keep me";
+    }
+    const fs::path pState = root / L"bound-podcasts.json";
+    {
+        PodcastStore st;
+        st.load(pState);
+        st.setDownloadedFile("ep-outside", outsideFile);
+    }
+    ot::podcasts::PodcastService svcBound(pState, root / L"cache", root / L"downloads");
+    (void)svcBound.deleteEpisodeDownload("ep-outside");
+    EXPECT(fs::exists(outsideFile));
+
     std::error_code ec;
     fs::remove_all(root, ec);
 }

@@ -111,19 +111,19 @@ double FrameClock::vblankAlignedFrameTime(double& lastFrameAtMs, double& periodO
     DWM_TIMING_INFO ti{};
     ti.cbSize = sizeof ti;
     if (FAILED(::DwmGetCompositionTimingInfo(nullptr, &ti)) || ti.qpcRefreshPeriod == 0) {
-        return lastFrameAtMs = now;
+        return lastFrameAtMs = (std::max)(now, lastFrameAtMs);
     }
     const double ticksPerMs = static_cast<double>(qpcFreq()) / 1000.0;
     const double period = static_cast<double>(ti.qpcRefreshPeriod) / ticksPerMs;
     const double vblank = static_cast<double>(static_cast<int64_t>(ti.qpcVBlank) - qpcOrigin()) / ticksPerMs;
     if (period < 2.0 || period > 60.0 || vblank > now + period || now - vblank > 1000.0) {
-        return lastFrameAtMs = now;
+        return lastFrameAtMs = (std::max)(now, lastFrameAtMs);
     }
     periodOutMs = period;
     g_cachedRefreshMs.store(period, std::memory_order_relaxed);
     double t = vblank + std::ceil((now - vblank) / period) * period;
     if (t < lastFrameAtMs + period * 0.5) t = (std::min)(lastFrameAtMs + period, t + period);
-    return lastFrameAtMs = t;
+    return lastFrameAtMs = (std::max)(t, lastFrameAtMs);
 }
 
 void FrameClock::requestNext() {

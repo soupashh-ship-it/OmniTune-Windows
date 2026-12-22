@@ -2245,57 +2245,72 @@ bool chooseAutoEqFile(HWND owner, fs::path& profileFile) {
 bool chooseAnalyticsFiles(HWND owner, bool listenBrainz, std::vector<fs::path>& files) {
     HRESULT dialogResult = E_FAIL;
     std::vector<fs::path> selectedPaths;
+    HANDLE doneEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const HWND safeOwner = (owner && ::IsWindow(owner)) ? owner : nullptr;
     std::thread dialogThread([&] {
-        const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        if (FAILED(apartmentResult)) {
-            dialogResult = apartmentResult;
-            return;
-        }
-
-        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
-        dialogResult = ::CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
-                                         IID_PPV_ARGS(dialog.GetAddressOf()));
-        if (SUCCEEDED(dialogResult)) {
-            const COMDLG_FILTERSPEC lastfmFilters[] = {
-                {L"Last.fm exports (*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip)",
-                 L"*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip"},
-                {L"All files (*.*)", L"*.*"}};
-            const COMDLG_FILTERSPEC listenBrainzFilters[] = {
-                {L"ListenBrainz exports (*.json;*.jsonl;*.listens;*.txt;*.zip)",
-                 L"*.json;*.jsonl;*.listens;*.txt;*.zip"},
-                {L"All files (*.*)", L"*.*"}};
-            dialogResult = dialog->SetFileTypes(2, listenBrainz ? listenBrainzFilters : lastfmFilters);
-            if (SUCCEEDED(dialogResult)) {
-                DWORD options = 0;
-                dialogResult = dialog->GetOptions(&options);
-                if (SUCCEEDED(dialogResult)) {
-                    dialogResult = dialog->SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM |
-                                                      FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+        try {
+            const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            if (FAILED(apartmentResult)) {
+                dialogResult = apartmentResult;
+            } else {
+                Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+                dialogResult = ::CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                                 IID_PPV_ARGS(dialog.GetAddressOf()));
+                if (SUCCEEDED(dialogResult) && dialog) {
+                    const COMDLG_FILTERSPEC lastfmFilters[] = {
+                        {L"Last.fm exports (*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip)",
+                         L"*.csv;*.tsv;*.txt;*.json;*.jsonl;*.zip"},
+                        {L"All files (*.*)", L"*.*"}};
+                    const COMDLG_FILTERSPEC listenBrainzFilters[] = {
+                        {L"ListenBrainz exports (*.json;*.jsonl;*.listens;*.txt;*.zip)",
+                         L"*.json;*.jsonl;*.listens;*.txt;*.zip"},
+                        {L"All files (*.*)", L"*.*"}};
+                    dialogResult = dialog->SetFileTypes(2, listenBrainz ? listenBrainzFilters : lastfmFilters);
+                    if (SUCCEEDED(dialogResult)) {
+                        DWORD options = 0;
+                        dialogResult = dialog->GetOptions(&options);
+                        if (SUCCEEDED(dialogResult)) {
+                            dialogResult = dialog->SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM |
+                                                              FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+                        }
+                    }
+                    if (SUCCEEDED(dialogResult))
+                        dialogResult = dialog->SetTitle(listenBrainz ? L"Import ListenBrainz history files"
+                                                                     : L"Import Last.fm history files");
+                    if (SUCCEEDED(dialogResult)) dialogResult = dialog->Show(safeOwner);
+                    if (SUCCEEDED(dialogResult)) {
+                        Microsoft::WRL::ComPtr<IShellItemArray> results;
+                        dialogResult = dialog->GetResults(results.GetAddressOf());
+                        DWORD count = 0;
+                        if (SUCCEEDED(dialogResult) && results) dialogResult = results->GetCount(&count);
+                        for (DWORD i = 0; SUCCEEDED(dialogResult) && results && i < count; ++i) {
+                            Microsoft::WRL::ComPtr<IShellItem> item;
+                            dialogResult = results->GetItemAt(i, item.GetAddressOf());
+                            if (FAILED(dialogResult) || !item) break;
+                            PWSTR path = nullptr;
+                            dialogResult = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+                            if (SUCCEEDED(dialogResult) && path) selectedPaths.emplace_back(path);
+                            ::CoTaskMemFree(path);
+                        }
+                    }
                 }
+                ::CoUninitialize();
             }
-            if (SUCCEEDED(dialogResult))
-                dialogResult = dialog->SetTitle(listenBrainz ? L"Import ListenBrainz history files"
-                                                              : L"Import Last.fm history files");
-            if (SUCCEEDED(dialogResult)) dialogResult = dialog->Show(owner);
-            if (SUCCEEDED(dialogResult)) {
-                Microsoft::WRL::ComPtr<IShellItemArray> results;
-                dialogResult = dialog->GetResults(results.GetAddressOf());
-                DWORD count = 0;
-                if (SUCCEEDED(dialogResult)) dialogResult = results->GetCount(&count);
-                for (DWORD i = 0; SUCCEEDED(dialogResult) && i < count; ++i) {
-                    Microsoft::WRL::ComPtr<IShellItem> item;
-                    dialogResult = results->GetItemAt(i, item.GetAddressOf());
-                    if (FAILED(dialogResult)) break;
-                    PWSTR path = nullptr;
-                    dialogResult = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
-                    if (SUCCEEDED(dialogResult) && path) selectedPaths.emplace_back(path);
-                    ::CoTaskMemFree(path);
-                }
-            }
+        } catch (...) {
+            dialogResult = E_UNEXPECTED;
         }
-        ::CoUninitialize();
+        if (doneEvent) ::SetEvent(doneEvent);
     });
-    dialogThread.join();
+    if (doneEvent) {
+        for (;;) {
+            const DWORD wr = ::MsgWaitForMultipleObjects(1, &doneEvent, FALSE, INFINITE, QS_SENDMESSAGE);
+            if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
+            MSG msg{};
+            ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+        ::CloseHandle(doneEvent);
+    }
+    if (dialogThread.joinable()) dialogThread.join();
     if (FAILED(dialogResult) || selectedPaths.empty()) return false;
     files = std::move(selectedPaths);
     return true;
@@ -2327,40 +2342,56 @@ bool choosePlaylistCover(HWND owner, std::vector<uint8_t>& encoded, uint32_t& wi
 }
 
 bool chooseFolder(HWND owner, fs::path& directory, std::wstring_view title) {
-    ::SetForegroundWindow(owner);
+    const HWND safeOwner = (owner && ::IsWindow(owner)) ? owner : nullptr;
+    if (safeOwner) ::SetForegroundWindow(safeOwner);
     HRESULT dialogResult = E_FAIL;
     std::wstring selectedPath;
+    HANDLE doneEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::thread dialogThread([&] {
-        const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        if (FAILED(apartmentResult)) {
-            dialogResult = apartmentResult;
-            return;
-        }
-
-        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
-        dialogResult = ::CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
-                                         IID_PPV_ARGS(dialog.GetAddressOf()));
-        if (SUCCEEDED(dialogResult)) {
-            DWORD options = 0;
-            dialogResult = dialog->GetOptions(&options);
-            if (SUCCEEDED(dialogResult))
-                dialogResult = dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-            if (SUCCEEDED(dialogResult)) dialogResult = dialog->SetTitle(std::wstring(title).c_str());
-            if (SUCCEEDED(dialogResult)) dialogResult = dialog->Show(nullptr);
-            if (SUCCEEDED(dialogResult)) {
-                Microsoft::WRL::ComPtr<IShellItem> item;
-                dialogResult = dialog->GetResult(item.GetAddressOf());
-                if (SUCCEEDED(dialogResult)) {
-                    PWSTR path = nullptr;
-                    dialogResult = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
-                    if (SUCCEEDED(dialogResult) && path) selectedPath = path;
-                    ::CoTaskMemFree(path);
+        try {
+            const HRESULT apartmentResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            if (FAILED(apartmentResult)) {
+                dialogResult = apartmentResult;
+            } else {
+                Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+                dialogResult = ::CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                                 IID_PPV_ARGS(dialog.GetAddressOf()));
+                if (SUCCEEDED(dialogResult) && dialog) {
+                    DWORD options = 0;
+                    dialogResult = dialog->GetOptions(&options);
+                    if (SUCCEEDED(dialogResult))
+                        dialogResult =
+                            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+                    if (SUCCEEDED(dialogResult)) dialogResult = dialog->SetTitle(std::wstring(title).c_str());
+                    if (SUCCEEDED(dialogResult)) dialogResult = dialog->Show(safeOwner);
+                    if (SUCCEEDED(dialogResult)) {
+                        Microsoft::WRL::ComPtr<IShellItem> item;
+                        dialogResult = dialog->GetResult(item.GetAddressOf());
+                        if (SUCCEEDED(dialogResult) && item) {
+                            PWSTR path = nullptr;
+                            dialogResult = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+                            if (SUCCEEDED(dialogResult) && path) selectedPath = path;
+                            ::CoTaskMemFree(path);
+                        }
+                    }
                 }
+                ::CoUninitialize();
             }
+        } catch (...) {
+            dialogResult = E_UNEXPECTED;
         }
-        ::CoUninitialize();
+        if (doneEvent) ::SetEvent(doneEvent);
     });
-    dialogThread.join();
+    if (doneEvent) {
+        for (;;) {
+            const DWORD wr = ::MsgWaitForMultipleObjects(1, &doneEvent, FALSE, INFINITE, QS_SENDMESSAGE);
+            if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
+            MSG msg{};
+            ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+        ::CloseHandle(doneEvent);
+    }
+    if (dialogThread.joinable()) dialogThread.join();
     if (FAILED(dialogResult) || selectedPath.empty()) return false;
     directory = selectedPath;
     return true;
@@ -12634,10 +12665,10 @@ int runApp(const LaunchOptions& options) {
         }
         if (downloadQueue) handled = refreshDownloadRows(state, *downloadQueue) || handled;
         // ---- Wave 1B Request Dispatchers (MatchPicker, Import/Export, Bulk Downloads, Drag-Drop, Context Menu) ----
-        static std::atomic<bool> wave1bImportCancel{false};
+        static std::shared_ptr<std::atomic<bool>> activeWave1bImportCancel;
         if (state.requestImportDialogCancel) {
             state.requestImportDialogCancel = false;
-            wave1bImportCancel.store(true, std::memory_order_relaxed);
+            if (activeWave1bImportCancel) activeWave1bImportCancel->store(true, std::memory_order_release);
             handled = true;
         }
         // ---- Wave 1C: LibriVox Audiobooks Suite & Tag Editor Dispatchers ----
@@ -12754,29 +12785,12 @@ int runApp(const LaunchOptions& options) {
             }
             handled = true;
         }
-        if ((state.requestDownloadAudiobookChapter >= 0 || state.requestDownloadAudiobookAll) && currentAudiobookDetail && downloadQueue) {
-            const bool all = state.requestDownloadAudiobookAll;
-            const int singleIdx = state.requestDownloadAudiobookChapter;
+        if ((state.requestDownloadAudiobookChapter >= 0 || state.requestDownloadAudiobookAll) && currentAudiobookDetail) {
             state.requestDownloadAudiobookAll = false;
             state.requestDownloadAudiobookChapter = -1;
-            std::vector<ot::audio::downloads::DownloadJobRequest> batch;
-            for (size_t i = 0; i < currentAudiobookDetail->sections.size(); ++i) {
-                if (!all && static_cast<int>(i) != singleIdx) continue;
-                const auto& sec = currentAudiobookDetail->sections[i];
-                if (sec.url.empty()) continue;
-                ot::audio::downloads::DownloadJobRequest req;
-                req.title = currentAudiobookDetail->title + " - " + sec.title;
-                req.artistLine = currentAudiobookDetail->author.empty() ? "LibriVox" : currentAudiobookDetail->author;
-                req.album = currentAudiobookDetail->title;
-                req.trackDurationMs = sec.durationMs;
-                req.writeLrcSidecar = false;
-                batch.push_back(std::move(req));
-            }
-            if (!batch.empty()) {
-                ot::ui::pushToast(state, ot::ui::ToastKind::Info,
-                                  L"Queued " + std::to_wstring(batch.size()) + L" audiobook chapter(s) for download.",
-                                  ot::core::nowUnixMs());
-            }
+            ot::ui::pushToast(state, ot::ui::ToastKind::Info,
+                              L"Audiobook chapters are currently stream-only; offline download is not available yet.",
+                              ot::core::nowUnixMs());
             handled = true;
         }
         if (state.requestOpenTagEditor) {
@@ -13012,7 +13026,8 @@ int runApp(const LaunchOptions& options) {
             state.requestImportSpotifyZip = false;
             std::vector<fs::path> picked;
             if (chooseSpotifyExportFiles(window.hwnd(), picked, L"Select Spotify Data Export ZIP or JSON files")) {
-                wave1bImportCancel.store(false, std::memory_order_relaxed);
+                auto cancelToken = std::make_shared<std::atomic<bool>>(false);
+                activeWave1bImportCancel = cancelToken;
                 state.importDialogTitle = L"Importing Spotify Library\u2026";
                 state.importDialogSummary = L"Reading archive safely in memory\u2026";
                 state.importDialogDetail.clear();
@@ -13021,11 +13036,11 @@ int runApp(const LaunchOptions& options) {
                 state.importDialogError = false;
                 ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
                 const HWND parent = window.hwnd();
-                asyncDispatcher->dispatch([asyncDispatcher, parent, picked = std::move(picked)] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, picked = std::move(picked), cancelToken] {
                     auto completion = std::make_unique<Wave1BImportCompletion>();
                     completion->kind = "spotify-zip";
                     completion->spotifyLib = ot::core::spotify_export::readFiles(picked);
-                    if (wave1bImportCancel.load(std::memory_order_relaxed)) {
+                    if (cancelToken->load(std::memory_order_acquire)) {
                         completion->cancelled = true;
                     } else if (!completion->spotifyLib.ok) {
                         completion->ok = false;
@@ -13043,7 +13058,8 @@ int runApp(const LaunchOptions& options) {
             state.requestImportSpotifyHistory = false;
             std::vector<fs::path> picked;
             if (chooseSpotifyExportFiles(window.hwnd(), picked, L"Select Spotify Streaming History JSON or ZIP")) {
-                wave1bImportCancel.store(false, std::memory_order_relaxed);
+                auto cancelToken = std::make_shared<std::atomic<bool>>(false);
+                activeWave1bImportCancel = cancelToken;
                 state.importDialogTitle = L"Importing Spotify History\u2026";
                 state.importDialogSummary = L"Parsing & deduplicating play records\u2026";
                 state.importDialogDetail.clear();
@@ -13053,13 +13069,13 @@ int runApp(const LaunchOptions& options) {
                 ot::ui::openShellOverlay(state, ot::ui::ShellOverlayId::ImportDialog);
                 const HWND parent = window.hwnd();
                 const fs::path historyPath = appPaths.history;
-                asyncDispatcher->dispatch([asyncDispatcher, parent, picked = std::move(picked), historyPath] {
+                asyncDispatcher->dispatch([asyncDispatcher, parent, picked = std::move(picked), historyPath, cancelToken] {
                     auto completion = std::make_unique<Wave1BImportCompletion>();
                     completion->kind = "spotify-history";
                     ot::core::HistoryStore hs;
                     hs.load(historyPath);
                     const size_t added = hs.importSpotifyHistoryFiles(picked);
-                    if (wave1bImportCancel.load(std::memory_order_relaxed)) {
+                    if (cancelToken->load(std::memory_order_acquire)) {
                         completion->cancelled = true;
                     } else if (added > 0) {
                         hs.save(historyPath);
@@ -16432,13 +16448,17 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--restart-after" && i + 1 < argc) {
             const std::wstring raw = argv[++i];
-            std::size_t pos = 0;
-            bool ok = !raw.empty() && raw[0] != L'-';
+            const bool digitsOnly = !raw.empty() && std::all_of(raw.begin(), raw.end(), [](wchar_t ch) {
+                return ch >= L'0' && ch <= L'9';
+            });
+            bool ok = digitsOnly;
             unsigned long parsed = 0;
             if (ok) {
                 try {
+                    std::size_t pos = 0;
                     parsed = std::stoul(raw, &pos, 10);
-                    ok = (pos == raw.size() && parsed <= (std::numeric_limits<uint32_t>::max)());
+                    ok = (pos == raw.size() && parsed > 0 && parsed <= (std::numeric_limits<uint32_t>::max)() &&
+                          parsed != ::GetCurrentProcessId());
                 } catch (...) {
                     ok = false;
                 }
@@ -16466,7 +16486,12 @@ int wmain(int argc, wchar_t** argv) {
             if (ok) {
                 const std::wstring ws = sz.substr(0, xPos);
                 const std::wstring hs = sz.substr(xPos + 1);
-                ok = ws[0] != L'-' && hs[0] != L'-';
+                const auto isDigits = [](const std::wstring& s) {
+                    return !s.empty() && std::all_of(s.begin(), s.end(), [](wchar_t ch) {
+                        return ch >= L'0' && ch <= L'9';
+                    });
+                };
+                ok = isDigits(ws) && isDigits(hs);
                 if (ok) {
                     try {
                         std::size_t wp = 0;
@@ -16484,8 +16509,8 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "Invalid --size value (expected WxH).\n");
                 return 87;
             }
-            launch.shotWidth = w;
-            launch.shotHeight = h;
+            launch.shotWidth = std::clamp(w, 320, 7680);
+            launch.shotHeight = std::clamp(h, 240, 4320);
             continue;
         }
         if (arg == L"--perf") {
@@ -16548,6 +16573,21 @@ int wmain(int argc, wchar_t** argv) {
             const int code = testStream();
             ::CoUninitialize();
             return code;
+        }
+        {
+            std::wstring lower = arg;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](wchar_t ch) { return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch; });
+            if (lower.starts_with(L"omnitune://") || lower.starts_with(L"shadetube://")) {
+                const std::string link = ot::core::toUtf8(arg);
+                if (!ot::core::SingleInstance::isAllowedOpenLink(link)) {
+                    std::fprintf(stderr, "Rejected disallowed protocol URI.\n");
+                    return 87;
+                }
+                launch.openLink = link;
+                launchRequested = true;
+                continue;
+            }
         }
         std::wprintf(L"unknown argument: %ls\n", arg.c_str());
         return 87;

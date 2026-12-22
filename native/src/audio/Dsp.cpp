@@ -53,16 +53,32 @@ void BiquadFilter::reset() { _z1L = _z2L = _z1R = _z2R = 0.0; }
 
 void BiquadFilter::processStereo(std::span<float> interleavedStereo) const {
     for (std::size_t i = 0; i + 1 < interleavedStereo.size(); i += 2) {
-        const double xL = interleavedStereo[i];
-        const double yL = _b0 * xL + _z1L;
+        double xL = interleavedStereo[i];
+        if (!std::isfinite(xL)) xL = 0.0;
+        double yL = _b0 * xL + _z1L;
         _z1L = _b1 * xL - _a1 * yL + _z2L;
         _z2L = _b2 * xL - _a2 * yL;
+        if (!std::isfinite(yL) || !std::isfinite(_z1L) || !std::isfinite(_z2L)) {
+            _z1L = _z2L = 0.0;
+            yL = 0.0;
+        } else {
+            if (std::abs(_z1L) < 1e-20) _z1L = 0.0;
+            if (std::abs(_z2L) < 1e-20) _z2L = 0.0;
+        }
         interleavedStereo[i] = static_cast<float>(yL);
 
-        const double xR = interleavedStereo[i + 1];
-        const double yR = _b0 * xR + _z1R;
+        double xR = interleavedStereo[i + 1];
+        if (!std::isfinite(xR)) xR = 0.0;
+        double yR = _b0 * xR + _z1R;
         _z1R = _b1 * xR - _a1 * yR + _z2R;
         _z2R = _b2 * xR - _a2 * yR;
+        if (!std::isfinite(yR) || !std::isfinite(_z1R) || !std::isfinite(_z2R)) {
+            _z1R = _z2R = 0.0;
+            yR = 0.0;
+        } else {
+            if (std::abs(_z1R) < 1e-20) _z1R = 0.0;
+            if (std::abs(_z2R) < 1e-20) _z2R = 0.0;
+        }
         interleavedStereo[i + 1] = static_cast<float>(yR);
     }
 }
@@ -114,50 +130,83 @@ void Equalizer10Band::process(std::span<float> interleavedStereo) {
 
 // ---- LookAheadLimiter -----------------------------------------------------------------------------
 
-void LookAheadLimiter::configure(int sampleRate) {
+void LookAheadLimiter::configure(int sampleRate, int channels) {
     _sampleRate = static_cast<int>(clampd(sampleRate, 8000, 384000));
+    _channels = static_cast<int>(clampd(channels, 1, 16));
     _lookAheadFrames = std::max(16, static_cast<int>(std::lround(_sampleRate * 0.005)));
-    _delay.assign(static_cast<size_t>(_lookAheadFrames) * 2, 0.0f);
-    _peakHistory.assign(static_cast<size_t>(_lookAheadFrames), 0.0f);
+    _delay.assign(static_cast<size_t>(_lookAheadFrames) * static_cast<size_t>(_channels), 0.0f);
+    _peakDeque.assign(static_cast<size_t>(_lookAheadFrames) + 1, {0, 0.0f});
     _releaseStep = 1.0f / std::max(1.0f, static_cast<float>(_sampleRate) * 0.150f);
     reset();
 }
 
 void LookAheadLimiter::reset() {
     std::fill(_delay.begin(), _delay.end(), 0.0f);
-    std::fill(_peakHistory.begin(), _peakHistory.end(), 0.0f);
-    _historyCursor = 0;
+    std::fill(_peakDeque.begin(), _peakDeque.end(), std::pair<uint64_t, float>{0, 0.0f});
+    _dqHead = 0;
+    _dqTail = 0;
+    _dqSize = 0;
+    _frameIndex = 0;
     _delayCursor = 0;
     _gain = 1.0f;
-    _envelope = 0.0f;
+    _envelope = 1.0f;
 }
 
-void LookAheadLimiter::process(std::span<float> interleavedStereo) {
-    const std::size_t frames = interleavedStereo.size() / 2;
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        const std::size_t i = frame * 2;
-        const float peak = std::max(std::abs(interleavedStereo[i]), std::abs(interleavedStereo[i + 1]));
+void LookAheadLimiter::process(std::span<float> interleavedSamples) {
+    if (_channels <= 0 || _lookAheadFrames <= 0 || _peakDeque.empty()) return;
+    const std::size_t ch = static_cast<std::size_t>(_channels);
+    const std::size_t frames = interleavedSamples.size() / ch;
+    const std::size_t cap = _peakDeque.size();
+    const uint64_t window = static_cast<uint64_t>(_lookAheadFrames);
 
-        // Sliding maximum over the look-ahead window: keep a decaying envelope of the loudest recent peak.
-        _peakHistory[_historyCursor] = peak;
-        _historyCursor = (_historyCursor + 1) % _peakHistory.size();
-        float windowPeak = 0.0f;
-        for (const float value : _peakHistory) windowPeak = std::max(windowPeak, value);
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const std::size_t i = frame * ch;
+        float peak = 0.0f;
+        for (std::size_t c = 0; c < ch; ++c) {
+            float sample = interleavedSamples[i + c];
+            if (!std::isfinite(sample)) {
+                sample = 0.0f;
+                interleavedSamples[i + c] = 0.0f;
+            }
+            const float absVal = std::abs(sample);
+            if (absVal > peak) peak = absVal;
+        }
+
+        // O(1) amortized sliding-window maximum via pre-allocated monotonic ring deque.
+        while (_dqSize > 0 && _frameIndex >= _peakDeque[_dqHead].first + window) {
+            _dqHead = (_dqHead + 1) % cap;
+            --_dqSize;
+        }
+        while (_dqSize > 0) {
+            const std::size_t back = (_dqTail + cap - 1) % cap;
+            if (_peakDeque[back].second <= peak) {
+                _dqTail = back;
+                --_dqSize;
+            } else {
+                break;
+            }
+        }
+        _peakDeque[_dqTail] = {_frameIndex, peak};
+        _dqTail = (_dqTail + 1) % cap;
+        ++_dqSize;
+        const float windowPeak = _peakDeque[_dqHead].second;
+        ++_frameIndex;
 
         const float target = windowPeak > kCeilingLinear ? kCeilingLinear / windowPeak : 1.0f;
-        _envelope = std::max(target, _envelope - _releaseStep);   // instant attack, 150 ms release
+        if (!std::isfinite(_envelope)) _envelope = 1.0f;
+        _envelope = std::min(1.0f, std::max(target, _envelope - _releaseStep));   // instant attack, 150 ms release
         _gain = std::min(target, _envelope);
+        if (!std::isfinite(_gain)) _gain = 1.0f;
 
-        // Output the delayed sample so the gain is fully applied by the time the peak arrives.
-        const std::size_t delayIndex = _delayCursor * 2;
-        const float outL = _delay[delayIndex] * _gain;
-        const float outR = _delay[delayIndex + 1] * _gain;
-        _delay[delayIndex] = interleavedStereo[i];
-        _delay[delayIndex + 1] = interleavedStereo[i + 1];
+        const std::size_t delayIndex = _delayCursor * ch;
+        for (std::size_t c = 0; c < ch; ++c) {
+            const float outSample = _delay[delayIndex + c] * _gain;
+            _delay[delayIndex + c] = interleavedSamples[i + c];
+            interleavedSamples[i + c] = std::isfinite(outSample)
+                                            ? std::clamp(outSample, -kCeilingLinear, kCeilingLinear)
+                                            : 0.0f;
+        }
         _delayCursor = (_delayCursor + 1) % static_cast<std::size_t>(_lookAheadFrames);
-
-        interleavedStereo[i] = std::clamp(outL, -kCeilingLinear, kCeilingLinear);
-        interleavedStereo[i + 1] = std::clamp(outR, -kCeilingLinear, kCeilingLinear);
     }
 }
 

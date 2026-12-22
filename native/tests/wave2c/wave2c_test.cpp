@@ -144,6 +144,13 @@ void testSongFacts() {
     })";
     auto songId = ot::lyrics::parseGeniusSongSearchId(searchJson, "Midnight City", "M83");
     check(songId.has_value() && *songId == 98765, "parseGeniusSongSearchId extracts matching ID");
+    // Batch G1 (P1-36 / P1-37): empty expected fields and malformed JSON types must not match or throw.
+    auto emptyRes = ot::lyrics::parseGeniusSongSearchId(searchJson, "", "");
+    check(!emptyRes.has_value(), "parseGeniusSongSearchId rejects empty title/artist");
+    auto badMatch = ot::lyrics::parseGeniusSongSearchId(
+        R"({"response":{"hits":[{"result":{"id":55,"title":"","artist_names":""}},{"result":{"id":"bad","title":null,"artist_names":123}}]}})",
+        "Midnight City", "M83");
+    check(!badMatch.has_value(), "parseGeniusSongSearchId rejects empty/malformed hit fields");
 
     const std::string detailJson = R"JSON({
         "response": {

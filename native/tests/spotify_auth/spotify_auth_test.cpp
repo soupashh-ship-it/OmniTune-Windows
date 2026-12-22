@@ -187,6 +187,19 @@ void testSafeSpDcAccountSwitchingPreservesActiveOnFailure() {
     EXPECT_EQ(session.api().username(), std::string("carol"));
     EXPECT(session.activeAccount().has_value());
     if (session.activeAccount()) EXPECT_EQ(session.activeAccount()->displayName, std::string("Carol Verified"));
+
+    // Batch G1 (P1-24): forced 401 refresh with staleToken skips re-minting if already refreshed.
+    int mintCalls = 0;
+    const std::string dedup = session.validAccessToken(
+        true,
+        [&](std::string_view, std::string_view, const std::vector<std::pair<std::string, std::string>>&,
+            std::string_view) -> ot::core::HttpResponse {
+            ++mintCalls;
+            return {500, {}, {}, {}, "should not be called"};
+        },
+        "stale-older-token");
+    EXPECT_EQ(mintCalls, 0);
+    EXPECT_EQ(dedup, std::string("tok-carol"));
 }
 
 } // namespace

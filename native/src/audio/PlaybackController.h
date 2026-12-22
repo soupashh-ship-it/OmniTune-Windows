@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/AudioEngine.h"
+#include "audio/PreviewSession.h"
 #include "audio/RadioPlayback.h"
 #include "audio/StreamResolver.h"
 #include "audio/Wasapi.h"
@@ -88,7 +89,7 @@ struct PlaybackSnapshot {
 // Owns the decoder engine, stream resolver bridge, and WASAPI render client for local, online cloud, and live radio.
 class PlaybackController {
 public:
-    PlaybackController() = default;
+    PlaybackController();
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
@@ -192,6 +193,7 @@ private:
     int64_t _previewStartedMs = 0;
     struct PreviewResolveJob {
         uint64_t gen = 0;
+        uint64_t sessionId = 0;
         std::string trackId;
         int64_t startMs = 0;
         float gain = 1.0f;
@@ -201,9 +203,13 @@ private:
         std::filesystem::path file;
         std::string error;
     };
+    struct PreviewPortImpl;
+    void syncPreviewActiveLocked();
     std::atomic<uint64_t> _previewGen{0};
     std::atomic<bool> _previewJobActive{false};
     std::shared_ptr<PreviewResolveJob> _previewJob;
+    std::unique_ptr<PreviewPortImpl> _previewPort;
+    std::unique_ptr<preview::Session> _previewSession;
     std::string _radioTrackId;
     std::wstring _radioCoverSource;
     std::string _radioStationName;

@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -77,6 +78,14 @@ void testEqualizer() {
     float peak = 0;
     for (const float value : tone) peak = std::max(peak, std::fabs(value));
     EXPECT(peak < 1.0f);
+
+    // Non-finite input must not latch Equalizer state to NaN forever.
+    std::vector<float> dirty(256, 0.25f);
+    dirty[0] = std::numeric_limits<float>::quiet_NaN();
+    dirty[1] = std::numeric_limits<float>::infinity();
+    eq.process(dirty.data(), dirty.size());
+    for (float v : dirty) EXPECT(std::isfinite(v));
+    EXPECT(std::fabs(dirty.back()) > 0.01f);
 }
 
 void testParametricEq() {
@@ -120,6 +129,16 @@ void testParametricEq() {
     off.enabled = false;
     processor.configure(off, kRate, 2);
     EXPECT(!processor.active());
+
+    // Active ParametricEq recovers from NaN/Inf without latching filter state.
+    processor.configure(*profile, kRate, 2);
+    EXPECT(processor.active());
+    std::vector<float> dirty(256 * 2, 0.25f);
+    dirty[0] = std::numeric_limits<float>::quiet_NaN();
+    dirty[1] = -std::numeric_limits<float>::infinity();
+    processor.process(dirty.data(), 256);
+    for (float v : dirty) EXPECT(std::isfinite(v));
+    EXPECT(std::fabs(dirty.back()) > 0.01f);
 }
 
 void testSpeechDsp() {

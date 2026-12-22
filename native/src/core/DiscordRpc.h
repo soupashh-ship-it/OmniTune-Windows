@@ -67,6 +67,7 @@ public:
 private:
     bool ensureConnectedLocked();
     bool writeFrameLocked(DiscordIpcOp op, std::string_view payload);
+    void drainPipeLocked();
 
     mutable std::mutex _mutex;
     bool _enabled = false;

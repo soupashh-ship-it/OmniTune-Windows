@@ -1,5 +1,6 @@
 #include "core/HistoryPaging.h"
 
+#include "core/JsonSafe.h"
 #include "core/TasteModel.h"
 #include "core/Util.h"
 
@@ -154,13 +155,13 @@ bool HistoryImportCheckpoint::load(const std::filesystem::path& file) {
     if (!text) return false;
     const json doc = json::parse(*text, nullptr, false);
     if (doc.is_discarded() || !doc.is_object()) return false;
-    source = doc.value("source", std::string());
-    username = doc.value("username", std::string());
-    nextPage = (std::max)(1, doc.value("nextPage", 1));
-    maxTs = doc.value("maxTs", int64_t{0});
-    importedCount = doc.value("importedCount", uint64_t{0});
-    skippedDuplicates = doc.value("skippedDuplicates", uint64_t{0});
-    complete = doc.value("complete", false);
+    source = jsonStr(doc, "source");
+    username = jsonStr(doc, "username");
+    nextPage = (std::max)(1, jsonInt(doc, "nextPage", 1));
+    maxTs = jsonInt64(doc, "maxTs", 0);
+    importedCount = jsonUint64(doc, "importedCount", 0);
+    skippedDuplicates = jsonUint64(doc, "skippedDuplicates", 0);
+    complete = jsonBool(doc, "complete", false);
     return true;
 }
 

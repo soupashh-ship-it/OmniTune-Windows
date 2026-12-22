@@ -324,14 +324,20 @@ void ParametricEq::process(float* p, size_t frames) {
             State s = state_[b * ch + c];
             float* x = p + c;
             for (size_t i = 0; i < frames; ++i, x += ch) {
-                const double in = *x;
-                const double out = k.b0 * in + s.z1;
+                double in = *x;
+                if (!std::isfinite(in)) in = 0.0;
+                double out = k.b0 * in + s.z1;
                 s.z1 = k.b1 * in - k.a1 * out + s.z2;
                 s.z2 = k.b2 * in - k.a2 * out;
+                if (!std::isfinite(out) || !std::isfinite(s.z1) || !std::isfinite(s.z2)) {
+                    s = {};
+                    out = 0.0;
+                } else {
+                    if (std::abs(s.z1) < 1e-20) s.z1 = 0.0;   // no denormals after long silence
+                    if (std::abs(s.z2) < 1e-20) s.z2 = 0.0;
+                }
                 *x = static_cast<float>(out);
             }
-            if (std::abs(s.z1) < 1e-20) s.z1 = 0;   // no denormals after long silence
-            if (std::abs(s.z2) < 1e-20) s.z2 = 0;
             state_[b * ch + c] = s;
         }
     }

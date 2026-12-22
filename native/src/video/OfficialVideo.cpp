@@ -3,6 +3,7 @@
 #include "audio/Mp4Audio.h"
 #include "audio/WebmOpus.h"
 #include "core/Http.h"
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 #include "video/VideoStreams.h"
 
@@ -86,17 +87,17 @@ void OfficialVideoCache::load() {
     for (const auto& [key, val] : it->items()) {
         if (!val.is_object()) continue;
         OfficialDecision d;
-        d.audioVideoId = val.value("audioVideoId", std::string());
-        d.videoId = val.value("videoId", std::string());
-        d.title = val.value("title", std::string());
-        d.channel = val.value("channel", std::string());
-        d.durationSec = val.value("durationSec", 0);
-        d.offsetMs = val.value("offsetMs", static_cast<int64_t>(0));
-        d.confidence = val.value("confidence", 0.0f);
-        d.verdict = val.value("verdict", std::string());
-        d.manual = val.value("manual", false);
-        d.version = val.value("version", OfficialDecision::kVersion);
-        d.decidedAt = val.value("decidedAt", static_cast<int64_t>(0));
+        d.audioVideoId = ot::core::jsonStr(val, "audioVideoId");
+        d.videoId = ot::core::jsonStr(val, "videoId");
+        d.title = ot::core::jsonStr(val, "title");
+        d.channel = ot::core::jsonStr(val, "channel");
+        d.durationSec = ot::core::jsonInt(val, "durationSec", 0);
+        d.offsetMs = ot::core::jsonInt64(val, "offsetMs", 0);
+        d.confidence = ot::core::jsonFloat(val, "confidence", 0.0f);
+        d.verdict = ot::core::jsonStr(val, "verdict");
+        d.manual = ot::core::jsonBool(val, "manual", false);
+        d.version = ot::core::jsonInt(val, "version", OfficialDecision::kVersion);
+        d.decidedAt = ot::core::jsonInt64(val, "decidedAt", 0);
         if (const auto rej = val.find("rejected"); rej != val.end() && rej->is_array()) {
             for (const auto& r : *rej) {
                 if (r.is_string()) d.rejected.push_back(r.get<std::string>());
@@ -105,7 +106,7 @@ void OfficialVideoCache::load() {
         if (const auto anc = val.find("anchors"); anc != val.end() && anc->is_array()) {
             for (const auto& a : *anc) {
                 if (a.is_object()) {
-                    d.anchors.push_back({a.value("s", static_cast<int64_t>(0)), a.value("t", static_cast<int64_t>(0))});
+                    d.anchors.push_back({ot::core::jsonInt64(a, "s", 0), ot::core::jsonInt64(a, "t", 0)});
                 }
             }
         }

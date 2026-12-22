@@ -1,5 +1,6 @@
 #include "core/BlacklistStore.h"
 
+#include "core/JsonSafe.h"
 #include "core/TasteModel.h"
 #include "core/Util.h"
 
@@ -135,11 +136,11 @@ bool BlacklistStore::load(const std::filesystem::path& file) {
         for (const auto& j : arr) {
             if (!j.is_object()) continue;
             BlacklistEntry e;
-            e.id = j.value("id", std::string());
-            e.name = j.value("name", std::string());
-            e.artist = j.value("artist", std::string());
-            e.durationMs = j.value("durationMs", 0);
-            e.addedAtUnix = j.value("addedAt", int64_t{0});
+            e.id = jsonStr(j, "id");
+            e.name = jsonStr(j, "name");
+            e.artist = jsonStr(j, "artist");
+            e.durationMs = jsonInt(j, "durationMs", 0);
+            e.addedAtUnix = jsonInt64(j, "addedAt", 0);
             if (!e.id.empty() || !e.name.empty()) out.push_back(std::move(e));
         }
     };

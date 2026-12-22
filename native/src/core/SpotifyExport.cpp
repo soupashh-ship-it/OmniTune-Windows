@@ -1,5 +1,6 @@
 #include "core/SpotifyExport.h"
 
+#include "core/JsonSafe.h"
 #include "core/PlaylistIO.h"
 #include "core/SafeZip.h"
 #include "core/Util.h"
@@ -409,14 +410,14 @@ bool SavedLibraryCatalogStore::load() {
     if (const auto al = root.find("albums"); al != root.end() && al->is_array()) {
         for (const auto& a : *al) {
             if (!a.is_object()) continue;
-            Album item{a.value("title", std::string{}), a.value("artist", std::string{}), a.value("uri", std::string{})};
+            Album item{jsonStr(a, "title"), jsonStr(a, "artist"), jsonStr(a, "uri")};
             if (!item.title.empty() || !item.uri.empty()) _albums.push_back(std::move(item));
         }
     }
     if (const auto ar = root.find("artists"); ar != root.end() && ar->is_array()) {
         for (const auto& a : *ar) {
             if (!a.is_object()) continue;
-            Artist item{a.value("name", std::string{}), a.value("uri", std::string{})};
+            Artist item{jsonStr(a, "name"), jsonStr(a, "uri")};
             if (!item.name.empty() || !item.uri.empty()) _artists.push_back(std::move(item));
         }
     }

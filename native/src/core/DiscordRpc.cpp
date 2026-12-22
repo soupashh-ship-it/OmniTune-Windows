@@ -10,6 +10,8 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace ot::core {
@@ -127,7 +129,7 @@ bool DiscordRpcClient::ensureConnectedLocked() {
     for (int i = 0; i < 10; ++i) {
         const std::wstring pipeName = L"\\\\.\\pipe\\discord-ipc-" + std::to_wstring(i);
         HANDLE h = ::CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                 OPEN_EXISTING, 0, nullptr);
+                                 OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             _pipe = h;
             const Json hs = {{"v", 1}, {"client_id", _appId}};
@@ -152,7 +154,25 @@ bool DiscordRpcClient::writeFrameLocked(DiscordIpcOp op, std::string_view payloa
         _pipe = nullptr;
         return false;
     }
+    drainPipeLocked();
     return true;
+}
+
+void DiscordRpcClient::drainPipeLocked() {
+    if (!_pipe) return;
+    HANDLE pipe = static_cast<HANDLE>(_pipe);
+    std::array<char, 4096> buf{};
+    size_t drained = 0;
+    constexpr size_t kMaxDrainBytes = 64 * 1024;
+    while (drained < kMaxDrainBytes) {
+        DWORD avail = 0;
+        if (!::PeekNamedPipe(pipe, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) break;
+        const DWORD want = static_cast<DWORD>(
+            (std::min<size_t>)(buf.size(), (std::min<size_t>)(avail, kMaxDrainBytes - drained)));
+        DWORD got = 0;
+        if (!::ReadFile(pipe, buf.data(), want, &got, nullptr) || got == 0) break;
+        drained += got;
+    }
 }
 
 bool DiscordRpcClient::updatePresence(const DiscordPresence& presence, bool privateSessionActive) {

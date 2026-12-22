@@ -1,5 +1,6 @@
 #include "core/LocalPlaylistStore.h"
 
+#include "core/JsonSafe.h"
 #include "core/Log.h"
 #include "core/Util.h"
 
@@ -288,11 +289,11 @@ std::size_t LocalPlaylistStore::removeDuplicates(std::string_view id) {
     for (const auto& t : current) {
         std::string key;
         if (t.is_object()) {
-            const std::string tid = t.value("id", std::string{});
+            const std::string tid = jsonStr(t, "id");
             if (!tid.empty()) {
                 key = "id:" + tid;
             } else {
-                key = "ta:" + t.value("name", std::string{}) + "|" + t.value("artist", std::string{});
+                key = "ta:" + jsonStr(t, "name") + "|" + jsonStr(t, "artist");
             }
         }
         if (!key.empty() && std::find(seen.begin(), seen.end(), key) != seen.end()) {

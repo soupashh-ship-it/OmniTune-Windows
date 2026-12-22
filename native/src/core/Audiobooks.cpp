@@ -1,5 +1,6 @@
 #include "core/Audiobooks.h"
 
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 
 #include <nlohmann/json.hpp>
@@ -419,11 +420,11 @@ bool AudiobookStore::load(const fs::path& file) {
         sb.summary.language = jsonStr(item, "language");
         sb.summary.identifier = jsonStr(item, "identifier");
         sb.summary.coverUrl = normalizeCoverUrl(jsonStr(item, "coverUrl"), sb.summary.identifier);
-        sb.summary.totalMs = item.value("totalMs", int64_t{0});
-        sb.currentChapter = item.value("currentChapter", 0);
-        sb.positionMs = item.value("positionMs", int64_t{0});
-        sb.chapterCount = item.value("chapterCount", 0);
-        sb.lastPlayedUnix = item.value("lastPlayedUnix", int64_t{0});
+        sb.summary.totalMs = ot::core::jsonInt64(item, "totalMs", 0);
+        sb.currentChapter = ot::core::jsonInt(item, "currentChapter", 0);
+        sb.positionMs = ot::core::jsonInt64(item, "positionMs", 0);
+        sb.chapterCount = ot::core::jsonInt(item, "chapterCount", 0);
+        sb.lastPlayedUnix = ot::core::jsonInt64(item, "lastPlayedUnix", 0);
         if (const auto played = item.find("playedChapters"); played != item.end() && played->is_array()) {
             for (const auto& c : *played) if (c.is_number_integer()) sb.playedChapters.push_back(c.get<int>());
         }

@@ -1,5 +1,6 @@
 #include "core/Wave3C2Helpers.h"
 
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 
 #include <nlohmann/json.hpp>
@@ -99,8 +100,8 @@ std::vector<RadioTagEntry> parseRadioTagsJson(std::string_view json) {
     out.reserve(parsed.size());
     for (const auto& item : parsed) {
         if (!item.is_object()) continue;
-        std::string name = item.value("name", "");
-        const int count = item.value("stationcount", 0);
+        std::string name = jsonStr(item, "name");
+        const int count = jsonInt(item, "stationcount", 0);
         if (name.empty() || count <= 0) continue;
         out.push_back({std::move(name), count});
     }

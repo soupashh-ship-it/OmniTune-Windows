@@ -852,7 +852,7 @@ void Window::placeImeWindows() {
     if (!_focus->caretRect(r)) return;
     HIMC imc = ImmGetContext(_hwnd);
     if (!imc) return;
-    const float s = _dpiScale;
+    const float s = _dpiScale > 0.0f ? _dpiScale : 1.0f;
     const LONG x = std::lround(r.left * s), top = std::lround(r.top * s), bottom = std::lround(r.bottom * s);
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;

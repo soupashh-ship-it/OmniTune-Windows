@@ -1,5 +1,6 @@
 #include "lyrics/Translate.h"
 
+#include "core/JsonSafe.h"
 #include "core/Util.h"
 
 #include <nlohmann/json.hpp>
@@ -371,14 +372,14 @@ void TranslateCache::ensureLoadedLocked() {
 
     for (const auto& item : root["entries"]) {
         if (!item.is_object()) continue;
-        const std::string key = item.value("key", "");
+        const std::string key = ot::core::jsonStr(item, "key");
         if (key.empty()) continue;
         TranslateResult r;
         r.ok = true;
         r.fromCache = true;
-        r.sameLanguage = item.value("sameLanguage", false);
-        r.detectedLanguage = item.value("detected", "");
-        r.targetLanguage = item.value("target", "");
+        r.sameLanguage = ot::core::jsonBool(item, "sameLanguage", false);
+        r.detectedLanguage = ot::core::jsonStr(item, "detected");
+        r.targetLanguage = ot::core::jsonStr(item, "target");
         if (item.contains("lines") && item["lines"].is_array()) {
             for (const auto& l : item["lines"]) {
                 if (l.is_string()) r.lines.push_back(ot::core::toWide(l.get<std::string>()));

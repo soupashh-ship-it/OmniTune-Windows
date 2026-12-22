@@ -7,6 +7,9 @@
 #include <string>
 #include <vector>
 
+struct OggOpusFile;
+struct OggVorbis_File;
+
 namespace ot::audio {
 
 struct OggDecodeResult {
@@ -19,6 +22,10 @@ struct OggDecodeResult {
     bool isOpus = false;
     std::string error;
 };
+
+// Unicode-safe Windows _wfopen wrappers for libopusfile and libvorbisfile.
+OggOpusFile* openOggOpusWide(const std::filesystem::path& file);
+int openOggVorbisWide(const std::filesystem::path& file, OggVorbis_File* vorbis);
 
 // Decodes at most maxFrames frames (0 = the whole file). pcmOut, when given, receives the samples.
 OggDecodeResult decodeOggFile(const std::filesystem::path& file, size_t maxFrames = 0,

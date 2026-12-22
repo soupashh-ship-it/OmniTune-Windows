@@ -49,19 +49,24 @@ class LookAheadLimiter {
 public:
     static constexpr float kCeilingLinear = 0.966051f;
 
-    explicit LookAheadLimiter(int sampleRate = 48000) { configure(sampleRate); }
+    explicit LookAheadLimiter(int sampleRate = 48000, int channels = 2) { configure(sampleRate, channels); }
 
-    void configure(int sampleRate);
+    void configure(int sampleRate, int channels = 2);
     void reset();
     int latencyFrames() const { return _lookAheadFrames; }
-    void process(std::span<float> interleavedStereo);
+    int channels() const { return _channels; }
+    void process(std::span<float> interleavedSamples);
 
 private:
     int _sampleRate = 48000;
+    int _channels = 2;
     int _lookAheadFrames = 240;
-    std::vector<float> _delay;        // interleaved stereo delay line
-    std::vector<float> _peakHistory;  // per-frame peak, ring
-    std::size_t _historyCursor = 0;
+    std::vector<float> _delay;                         // interleaved delay line (_lookAheadFrames * _channels)
+    std::vector<std::pair<uint64_t, float>> _peakDeque; // pre-allocated monotonic ring deque for O(1) window max
+    std::size_t _dqHead = 0;
+    std::size_t _dqTail = 0;
+    std::size_t _dqSize = 0;
+    uint64_t _frameIndex = 0;
     std::size_t _delayCursor = 0;
     float _releaseStep = 0.0f;
     float _gain = 1.0f;

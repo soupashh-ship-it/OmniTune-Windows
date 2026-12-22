@@ -4,7 +4,10 @@
 //   - Strict HTTPS + exact host validation; never sends full video IDs over the network.
 //   - Per-segment armed flag prevents seek loops and honors user "unskip" when seeking into a skipped segment.
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -84,7 +87,25 @@ private:
         std::vector<Segment> raw;
     };
 
+    struct FetchJob {
+        uint64_t generation = 0;
+        std::string cacheKey;
+        std::string videoId;
+        std::vector<std::string> categories;
+    };
+
+    struct WorkerState {
+        std::atomic<uint64_t> generation{0};
+        std::mutex queueMutex;
+        std::condition_variable cv;
+        std::optional<FetchJob> nextJob;
+        bool stopping = false;
+        std::mutex pendingMutex;
+        std::optional<PendingResult> pending;
+    };
+
     void ensureFetched();
+    void ensureWorkerStarted();
     void apply(const std::vector<Segment>& raw);
     const std::vector<Segment>* findCache(const std::string& key) const;
     void storeCache(std::string key, std::vector<Segment> raw);
@@ -102,9 +123,7 @@ private:
     int64_t _failedAtMs = 0;
     std::vector<CacheEntry> _cache;
 
-    std::atomic<uint64_t> _generation{0};
-    std::mutex _pendingMutex;
-    std::optional<PendingResult> _pending;
+    std::shared_ptr<WorkerState> _workerState;
     std::thread _worker;
 };
 

@@ -118,11 +118,13 @@ int main() {
         const fs::path media = dir / L"track.m4a";
         std::vector<ot::core::SponsorBlock::Segment> segs{
             {15000, 42000, "music_offtopic", 240000},
+            {50000, 62000, "cat\"\\quoted", 240000},
         };
         CHECK(ot::core::SponsorBlock::saveSegmentsSidecar(media.wstring(), segs));
         const auto loaded = ot::core::SponsorBlock::loadSegmentsSidecar(media.wstring());
-        CHECK(loaded.size() == 1);
+        CHECK(loaded.size() == 2);
         CHECK(loaded[0].startMs == 15000 && loaded[0].endMs == 42000 && loaded[0].category == "music_offtopic");
+        CHECK(loaded[1].startMs == 50000 && loaded[1].endMs == 62000 && loaded[1].category == "cat\"\\quoted");
 
         ot::core::SponsorBlock sb;
         sb.setEnabled(true);

@@ -1,6 +1,7 @@
 #include "spotify/SpotifyAuth.h"
 
 #include "core/AppPaths.h"
+#include "core/JsonSafe.h"
 #include "core/Secret.h"
 #include "core/Util.h"
 #include "spotify/SpotifyHashRegistry.h"
@@ -118,7 +119,7 @@ TokenMintResult mintTokenInternal(std::string_view cookie, bool allowAnonymous,
         }
         const auto document = nlohmann::json::parse(response.body, nullptr, false);
         if (document.is_object()) {
-            const bool isAnon = document.value("isAnonymous", false);
+            const bool isAnon = core::jsonBool(document, "isAnonymous", false);
             if (!cookie.empty() && isAnon) {
                 if (attempt == 0) continue;
                 return {false, {}, 0, true, false, "Spotify did not accept the signed-in session."};

@@ -204,6 +204,7 @@ private:
     std::atomic<float> _fadeOutGain{1.0f};
     std::atomic<bool> _autoMixing{false};
     int _limiterRate = 0;
+    int _limiterChannels = 0;
 
     std::atomic<bool> _playing{false};
     std::atomic<bool> _muted{false};

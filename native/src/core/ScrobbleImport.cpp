@@ -1,6 +1,7 @@
 #include "core/ScrobbleImport.h"
 
 #include "core/Http.h"
+#include "core/JsonSafe.h"
 #include "core/Log.h"
 #include "core/Util.h"
 #include "core/Version.h"
@@ -67,25 +68,27 @@ std::vector<HistoryEntry> parseLastfmApiPageImpl(std::string_view jsonText,
         }
         const auto& rt = doc["recenttracks"];
         if (rt.contains("@attr") && rt["@attr"].is_object()) {
-            if (outTotalPages) *outTotalPages = static_cast<int>(parseJsonInt64(rt["@attr"].value("totalPages", nlohmann::json(0))));
+            const auto& attr = rt["@attr"];
+            if (outTotalPages && attr.contains("totalPages"))
+                *outTotalPages = static_cast<int>(parseJsonInt64(attr["totalPages"]));
         }
         if (!rt.contains("track")) return out;
         const auto& tracks = rt["track"];
         auto consume = [&](const nlohmann::json& t) {
             if (!t.is_object()) return;
             if (t.contains("@attr") && t["@attr"].is_object() &&
-                t["@attr"].value("nowplaying", std::string{}) == "true") {
+                jsonStr(t["@attr"], "nowplaying") == "true") {
                 return;
             }
-            const std::string name = t.value("name", std::string{});
+            const std::string name = jsonStr(t, "name");
             std::string artist;
             if (t.contains("artist")) {
-                if (t["artist"].is_object()) artist = t["artist"].value("#text", std::string{});
+                if (t["artist"].is_object()) artist = jsonStr(t["artist"], "#text");
                 else if (t["artist"].is_string()) artist = t["artist"].get<std::string>();
             }
             std::string album;
             if (t.contains("album") && t["album"].is_object()) {
-                album = t["album"].value("#text", std::string{});
+                album = jsonStr(t["album"], "#text");
             }
             int64_t uts = 0;
             if (t.contains("date") && t["date"].is_object() && t["date"].contains("uts")) {
@@ -144,9 +147,9 @@ std::vector<HistoryEntry> parseListenBrainzApiPageImpl(std::string_view jsonText
             if (ts <= 0) continue;
             if (!item.contains("track_metadata") || !item["track_metadata"].is_object()) continue;
             const auto& meta = item["track_metadata"];
-            const std::string name = meta.value("track_name", std::string{});
-            const std::string artist = meta.value("artist_name", std::string{});
-            const std::string album = meta.value("release_name", std::string{});
+            const std::string name = jsonStr(meta, "track_name");
+            const std::string artist = jsonStr(meta, "artist_name");
+            const std::string album = jsonStr(meta, "release_name");
             if (name.empty() || artist.empty()) continue;
             HistoryEntry entry;
             entry.trackName = name;
