@@ -1289,7 +1289,7 @@ struct ShellState {
     int mbKnownArtistsCount = 0;
     std::wstring blocklistSnoozeSummary;
     bool requestClearSnoozeAndBlacklist = false;
-    std::wstring appVersionText = L"OmniTune v0.4.1 · Native Win32/Direct2D"; // D9-25
+    std::wstring appVersionText = L"OmniTune v0.4.5 · Native Win32/Direct2D"; // D9-25
     float updateDownloadProgress = 0.0f;
     std::wstring lastUpdateCheckText = L"Never checked";
     bool requestOpenReleaseNotes = false;
